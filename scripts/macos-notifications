@@ -1,0 +1,58 @@
+#!/usr/bin/osascript -l JavaScript
+// Print macOS distributed notifications as JSON lines, one per notification, for a firewhen
+// stream trigger (README "System events"):
+//
+//   macos-notifications <name> [<name> ...]
+//   {"name":"com.apple.screenIsUnlocked","object":"…","info":{…}}
+//
+// `object` is the sender's string (or null), `info` the notification's data (or null). Name the
+// notifications to watch: macOS delivers none to a watcher that asks for all of them.
+ObjC.import('Foundation');
+ObjC.import('stdlib');
+
+function write(handle, text) {
+  handle.writeData($(text).dataUsingEncoding($.NSUTF8StringEncoding));
+}
+
+function unwrap(v) {
+  if (v.isNil()) return null;
+  try {
+    return ObjC.deepUnwrap(v);
+  } catch (e) {
+    return ObjC.unwrap(v.description);
+  }
+}
+
+function run(argv) {
+  if (argv.length === 0) {
+    write($.NSFileHandle.fileHandleWithStandardError,
+      'usage: macos-notifications <name> [<name> ...]\n' +
+      '  e.g. macos-notifications com.apple.screenIsLocked com.apple.screenIsUnlocked\n');
+    $.exit(2);
+  }
+  const out = $.NSFileHandle.fileHandleWithStandardOutput;
+  ObjC.registerSubclass({
+    name: 'FirewhenNotificationPrinter',
+    methods: {
+      'print:': {
+        types: ['void', ['id']],
+        implementation: function (n) {
+          const line = { name: ObjC.unwrap(n.name), object: unwrap(n.object), info: unwrap(n.userInfo) };
+          let text;
+          try {
+            text = JSON.stringify(line);
+          } catch (e) {
+            text = JSON.stringify({ name: line.name, object: null, info: null, error: String(e) });
+          }
+          write(out, text + '\n');
+        },
+      },
+    },
+  });
+  const printer = $.FirewhenNotificationPrinter.alloc.init;
+  const center = $.NSDistributedNotificationCenter.defaultCenter;
+  for (const name of argv) {
+    center.addObserverSelectorNameObject(printer, 'print:', $(name), $());
+  }
+  $.NSRunLoop.currentRunLoop.run;
+}

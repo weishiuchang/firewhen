@@ -1,0 +1,7 @@
+#!/bin/sh
+# note: print a timestamped line with the rule, step and arguments, then stdin (the event as
+# JSON, unless the step sets `stdin`). The output is stored with the run's step.
+printf '%s [%s %s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${FIREWHEN_RULE:-}" "${FIREWHEN_STEP:-}" "$*"
+if [ ! -t 0 ]; then
+  cat
+fi

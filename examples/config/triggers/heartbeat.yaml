@@ -1,0 +1,2 @@
+description: Wakes every minute; the heartbeat rule writes a note.
+every: 1m

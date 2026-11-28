@@ -1,0 +1,5 @@
+# Build context: the repository root (docker/Dockerfile).
+target
+.git
+**/._*
+**/.DS_Store

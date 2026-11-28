@@ -1,0 +1,10 @@
+description: Lists the inbox when files change; one run at a time, events during a run are dropped.
+on: inbox
+concurrency: 1
+overlap: drop
+do:
+  - id: list
+    exec: [ls, -la, ../inbox]   # exec steps run in the config folder
+    stdin: ""
+  - exec: [note, "inbox changed: {{ event.data.paths }}"]
+    stdin: ""

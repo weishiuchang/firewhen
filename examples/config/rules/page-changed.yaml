@@ -1,0 +1,7 @@
+description: Notes when https://example.com/ changes.
+on: example-com
+do:
+  - id: note
+    exec: [note, "example.com changed: {{ size(event.prev) }} -> {{ size(event.value) }} characters"]
+    stdin: ""
+    retry: {attempts: 3, backoff: 5s}

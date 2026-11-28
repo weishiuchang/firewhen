@@ -1,0 +1,32 @@
+description: >-
+  On a deploy event, checks the site while announcing the deploy, then writes a summary from a
+  template kept in this rule, or a failure note when the check failed.
+on: deploy
+if: has(event.data.service)
+cooldown: 1m
+timeout: 5m
+do:
+  - parallel:
+      - id: check
+        http: {url: "https://example.com/"}
+        timeout: 20s
+        retry: 2
+        on_error: continue
+      - id: announce
+        exec: [note, "deploying {{ event.data.service }}"]
+  - id: summary
+    if: steps.check.ok
+    exec: [note, "deploy summary"]
+    stdin: {template: summary.txt}
+  - id: failed
+    if: "!steps.check.ok"
+    exec: [note, "health check failed after deploying {{ event.data.service }}: HTTP {{ steps.check.status }} {{ steps.check.error }}"]
+    stdin: ""
+
+templates:
+  summary.txt: |
+    Deploy summary
+    service: {{ event.data.service }}
+    version: {{ has(event.data.version) ? string(event.data.version) : "unknown" }}
+    health:  HTTP {{ steps.check.status }} in {{ steps.check.duration_ms }} ms
+    event:   {{ event.id }} at {{ event.at }}

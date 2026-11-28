@@ -1,0 +1,7 @@
+description: >-
+  Fetches https://example.com/ every 10 minutes and fires when the page changes. The value is
+  the page text; the first fetch is a baseline and does not fire.
+cron: "*/10 * * * *"
+probe:
+  http: {url: "https://example.com/"}   # conditional GET: an unchanged page is a cheap 304
+  timeout: 20s

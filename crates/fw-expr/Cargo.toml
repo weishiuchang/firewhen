@@ -1,0 +1,18 @@
+[package]
+name = "fw-expr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cel = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+regex = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

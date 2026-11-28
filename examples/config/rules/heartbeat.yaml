@@ -1,0 +1,5 @@
+description: Writes a note for each heartbeat; see the run's step output.
+on: heartbeat
+do:
+  - exec: [note, "heartbeat scheduled at {{ event.data.scheduled_ms }}"]
+    stdin: ""

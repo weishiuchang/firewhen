@@ -1,0 +1,13 @@
+/target/
+/data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+*.swp
+*~
+.idea/
+.vscode/
+._*
+.DS_Store

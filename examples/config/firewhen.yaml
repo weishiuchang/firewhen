@@ -1,0 +1,26 @@
+# firewhen settings (SPEC.md §4.1). Every field is optional. The values set below are the
+# defaults; the commented-out lines show the other settings, with their default or an example.
+# The environment can override some of them: FIREWHEN_LISTEN, FIREWHEN_ALLOWED_HOSTS (adds),
+# FIREWHEN_FILE_WATCH and TZ (used when `tz` is not set here; without either, the system's zone).
+# mcp_servers, tz, max_concurrent_actions, history_max_bytes, paused, web and failures apply as
+# soon as this file is saved; the others need a restart.
+
+# listen: 127.0.0.1:7790    # address of the API, MCP server and web page
+# allowed_hosts: [firewhen.local:7790]  # more Host values to accept (default: none)
+# tz: Europe/London         # time zone for schedules and `tz` in expressions
+# file_watch: native        # native (the OS reports file changes) or poll
+history_max_bytes: 5GB      # cap on the history database
+output_max_bytes: 64KB      # stdout/stderr kept per step attempt (first half + last half)
+max_concurrent_actions: 16  # steps and probes running at once, all rules together
+file_poll_interval: 2s      # how often to re-scan in poll mode
+sample_interval: 5m         # how often the service records its own CPU and memory
+web: true                   # serve the web page; false leaves only the API and MCP
+paused: false               # the emergency stop (the web page's PAUSE): true stops everything
+# failures: run_failed      # a trigger fired for every failed or timed-out run (no default)
+
+# MCP servers for `mcp:` actions. Header values expand ${ENV_VAR} from the service's environment.
+# mcp_servers:
+#   local-tools:
+#     url: http://127.0.0.1:8080/mcp
+#     headers: {Authorization: "Bearer ${LOCAL_TOOLS_TOKEN}"}
+#     timeout: 30s

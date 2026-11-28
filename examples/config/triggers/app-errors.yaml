@@ -1,0 +1,7 @@
+description: >-
+  Disabled example of a stream trigger: follows app.log in the data folder and wakes on each line
+  that contains ERROR. Set `enabled: true` to try it.
+enabled: false
+stream: [tail, -n, "0", -F, ../app.log]   # stream commands run in the config folder
+if: wake.data.line.contains("ERROR")
+restart: 5s

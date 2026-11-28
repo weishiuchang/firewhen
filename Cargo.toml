@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+fw-core = { path = "crates/fw-core" }
+fw-expr = { path = "crates/fw-expr" }
+fw-store = { path = "crates/fw-store" }
+fw-actions = { path = "crates/fw-actions" }
+fw-config = { path = "crates/fw-config" }
+fw-triggers = { path = "crates/fw-triggers" }
+fw-engine = { path = "crates/fw-engine" }
+fw-api = { path = "crates/fw-api" }
+fw-watch = { path = "crates/fw-watch" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["macros"] }
+bytes = "1"
+cel = { version = "0.16", default-features = false, features = ["json", "chrono", "ext_encoders"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+iana-time-zone = "0.1"
+clap = { version = "4.6", features = ["derive", "env"] }
+croner = "5"
+futures = "0.3"
+http = "1"
+libc = "0.2"
+# statm: one small read per sample on Linux instead of parsing all of /proc/self/smaps.
+memory-stats = { version = "1.2", features = ["always_use_statm"] }
+mime_guess = "2"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFString"] }
+objc2-core-services = { version = "0.3", default-features = false, features = ["std", "FSEvents", "dispatch2"] }
+notify = "9"
+parking_lot = "0.12"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "charset"] }
+rmcp = { version = "3.11", default-features = false, features = ["base64", "macros", "server", "client", "schemars", "transport-streamable-http-server", "transport-streamable-http-client-reqwest", "reqwest"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+# Process-group signals without `unsafe` (already in the tree through tempfile).
+rustix = { version = "1.1", default-features = false, features = ["process"] }
+rust-embed = "8.14"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = "2.2"
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.54", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = { version = "0.7", features = ["codec", "io", "rt"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[workspace.lints.rust]
+# The only `unsafe` is fw-watch's FSEvents module and the getrusage call in firewhen's sampler.
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

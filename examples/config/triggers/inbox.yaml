@@ -1,0 +1,5 @@
+description: >-
+  Fires when files in the data folder's inbox/ change, once they have been quiet for 2 seconds.
+  Relative paths are from the config folder.
+file: ../inbox
+settle: 2s
