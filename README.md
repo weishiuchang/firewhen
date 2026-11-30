@@ -1,66 +1,100 @@
 # firewhen
 
-**When something happens, do something, even when no agent is running.**
+I wanted to trigger a canned prompt based on some qualifying event and not waste tokens.
+
+**Start an agent when something happens, not to check whether it has.**
 
 firewhen is a small service on your computer (macOS or Linux) that waits for things to happen
-and then acts: at 9 am
-on weekdays, when a file lands in a folder, when a web page or a number changes, when a log line
-appears, or when a script or an agent says so. Acting can mean running a command (an
-agent, a script), calling a web API or calling an MCP tool. You describe each one in a few lines
-of YAML, and every run is kept in a history you can browse.
+and then acts: when a file lands in a folder, when a log line appears, when your screen
+unlocks, when a web page or a number changes, or when a script or an agent says so. And yes, it
+can fire like cron too. Acting can mean running a command (an agent, a script), calling a web
+API or calling an MCP tool. Each trigger and rule is a few lines of YAML that your agents can
+write for you, and every run is kept in a history you can browse.
 
-It runs as you, starts when you log in, and only this machine can reach it:
+Firewhen runs as you, starts when you log in, and only this machine can reach it:
 **http://127.0.0.1:7790/**
+
+The human-styled webpage can be toggled on/off so access is only via mcp/api for agents.
 
 ## Why use it with your agents
 
-An agent works while you talk to it. It doesn't wake up at 9 am, notice a new file, or react to
-an error in a log while no session is open. A cron job could start an agent but can't see
-anything else, and an agent left in a loop to keep checking spends tokens (and money) on
-nothing happening. firewhen fills that gap:
+An agent works while you talk to it: it doesn't notice a new file, see an error in a log, or
+hear from your scripts while no session is open. Asking one to keep checking means paying for
+every check, even when nothing changed. firewhen does the watching and the cheap checks itself,
+and starts an agent only when there is something for it to do.
 
-| You want | A plain agent | With firewhen |
-|---|---|---|
-| Something done at a time | only if you're there to ask | runs on schedule, and once on wake if the computer slept through it |
-| To react to a change | keeps checking, paying per check | waits for the system to report it; the agent starts only when something changed |
-| Only the changes that matter | judges every check | cheap checks first (`if:` conditions, "only when the value changed", wait until it settles); the agent only gets what passed |
-| To know what ran overnight | scrollback, if any | every run with its output, errors and timing, on a web page |
-| To hear about failures | nothing tells you | a failed run fires a trigger of yours: a phone ping, a message |
-| To stop it all | find and kill processes | one PAUSE button; it stays stopped until you resume |
-| Rules you can trust | prompts and memory | plain files you can read, test (dry run), keep in git; a broken file keeps its last good version running |
+- **Tokens go to the work, not the waiting.** Cheap checks come first: a condition (`if:`),
+  "only when the value changed", "only once it has settled". The agent gets only what passed.
+- **Your agents set it up.** Say "when a container on my homelab's Docker host or Raspberry Pi
+  k3s cluster crashes, find out why and get it running again: fix it if you can, or work around
+  it until I can look tonight; then tell me what you did". The agent writes the trigger and the
+  rule, dry-runs them, and asks you first if they would post, send, change or delete anything.
+  From then on it happens without anyone asking.
+- **It reacts to events:** a file landing or changing, a line from a log or any command, your
+  screen unlocking, a web page or a number that changed, and events sent by your scripts and
+  agents.
+- **It remembers, so your checks don't have to:** the last value of each check, cooldowns,
+  "fire once, then wait to be re-armed", and when each trigger last fired, so "the screen
+  unlocked after being locked for over an hour" is one condition.
+- **You can see and stop everything.** Every run is on a web page with its output, errors and
+  timing; a failed run can fire a rule of yours (to ping your phone, say); one PAUSE button
+  stops it all until you resume. Triggers and rules are plain files you can read, test and keep
+  in git, and one with a mistake keeps its last good version running.
+- **It costs next to nothing while waiting:** about 20 MB of memory and next to no CPU. It
+  sleeps until a file changes, a watched command prints a line or an event arrives, and checks
+  on a timer only where you ask (a web page every 10 minutes, say).
 
-Your agents can also run firewhen themselves. It is an MCP server, and its skill teaches the
-file format, so you can say "every weekday at 9, summarize my calendar into a page and open
-it". The agent writes the trigger and the rule, dry-runs them, and from then on it happens
-without anyone asking.
+**When you don't need it:** if all you want is one prompt at a fixed time, a scheduled job that
+runs your agent's command line is enough. firewhen earns its place when the "when" is an event
+or a condition, when you have several of them, or when you'd rather have your agents set them
+up.
 
-While it waits, firewhen uses almost nothing: next to no CPU, and about 20 MB of memory. It
-doesn't keep checking. It sleeps until the system reports a file change, a schedule comes due
-or a watched command prints a line. It only checks on a timer where you ask it to (a web page
-every 10 minutes, say).
+## When something breaks
 
-## A first example
-
-Every weekday at 9:00, have an agent write a briefing and open it in the browser:
+When something on your homelab crashes, a container on the Docker host or a pod on the k3s
+cluster of Raspberry Pis, have an agent find out why, get it running again, and leave you a
+report:
 
 ```yaml
-# config/triggers/weekday_9am.yaml
-cron: "0 9 * * 1-5"
+# config/triggers/homelab-crash.yaml: a container exited with an error, or ran out of memory
+stream: [docker, events, --filter, event=die, --filter, event=oom, --format, "{{json .}}"]
+# 0: a clean exit; 137 and 143: stopped or killed (a docker stop gives one of the three)
+if: 'wake.data.json.Action == "oom" || !(wake.data.json.Actor.Attributes.exitCode in ["0", "137", "143"])'
 ```
 
 ```yaml
-# config/rules/morning-briefing.yaml
-on: weekday_9am
+# config/rules/homelab-crash.yaml
+on: homelab-crash
+cooldown: 30m           # a crash loop is one investigation, not one per restart
 do:
-  - exec: [pi, -p, "Write today's briefing as HTML to ../briefing.html: my calendar and anything waiting on me."]
-    stdin: ""      # commands get the event as JSON on stdin unless told otherwise
-    timeout: 15m
-  - exec: [open, ../briefing.html]   # on Linux: xdg-open
+  - exec: [pi, -p, --no-session]
+    stdin: {template: fix.md}
+    timeout: 20m
+templates:
+  fix.md: |
+    Something on my homelab just crashed: a container on the Docker host, or a pod on the
+    Raspberry Pi k3s cluster. The event:
+    {{ json(event.data.json) }}
+    Find out why and get it running again. Fix it if you can; if a proper fix would take
+    long, work around it so things keep running until I look tonight. Prefer changes that
+    are easy to undo, and if you can't get it running, leave things as they were.
+    Then write ../homelab-report.md: what broke and why, what you changed and how to undo
+    it, and what I should do tonight.
 ```
 
-The trigger says when; the rule says what. The second step runs only if the first succeeded.
-If the computer was asleep at 9:00, it runs once when it wakes. Any command works in place of
+The trigger says when; the rule says what. No timer could know when this needs doing: the crash
+itself is the trigger. Containers that exit cleanly or are stopped on purpose never start the
+agent, and you come back to a report instead of a pile of alerts. Any command works in place of
 `pi`: another agent's CLI, a script, `curl`.
+
+The k3s cluster can feed the same rule: a second trigger runs a small `bin/` script that prints
+`kubectl get events --watch` one line per event (its JSON output spans several lines), and the
+rule listens to both (`on: [homelab-crash, k3s-crash]`). A pod stuck in `CrashLoopBackOff` then
+gets the same treatment.
+
+Run firewhen on the homelab machine itself (the Docker host, or a Raspberry Pi with a 64-bit
+OS), with the install command: in the container image, commands run inside the container and
+can't reach the host's Docker.
 
 ## Install
 
@@ -86,7 +120,8 @@ http://127.0.0.1:7790/.
 - Run the same command again to update. Environment variables you added to the plist or the
   unit (such as a token) are kept. For a particular version instead of the latest, end it with
   `| FIREWHEN_VERSION=0.2.0 bash`.
-- To remove it, which stops it and removes the program, the skill and the service:
+- To remove it, which stops it and removes the program, the skill (unless it's a symlink of
+  yours) and the service:
 
   ```bash
   curl -fsSL https://github.com/weishiuchang/firewhen/releases/latest/download/uninstall.sh | bash
@@ -153,12 +188,13 @@ Other MCP clients: add a streamable HTTP server at `http://127.0.0.1:7790/mcp`. 
 read, write, delete and dry-run triggers and rules, fire triggers, change settings and read the
 history.
 
-Then give your agents the skill, which teaches the format and a safe way to work: show you
-anything that sends or deletes before saving it, dry-run every rule, and offer failure alerts
-for anything unattended. The install command puts it at `~/.agents/skills/firewhen`, where pi
-and other agents that read `~/.agents/skills` find it, and replaces it on every update so it
-matches the installed version (a symlink you put there instead is left alone). For an agent that
-reads skills from another folder, link it there, for example for Claude Code:
+The install command also gives your agents the skill, which teaches them the format and a safe
+way to work: ask you first before saving anything that posts, sends, changes or deletes things,
+dry-run every rule, and offer failure alerts for anything unattended. It goes to
+`~/.agents/skills/firewhen`, where pi and other agents that read `~/.agents/skills` find it, and
+is replaced on every update so it matches the installed version (a symlink you put there instead
+is left alone). Only an agent that reads skills from another folder needs a step from you: link
+it there, for example for Claude Code:
 
 ```bash
 ln -s ~/.agents/skills/firewhen ~/.claude/skills/firewhen
@@ -246,14 +282,14 @@ it starts and says so in its messages.
 The full format is in [skill/reference.md](skill/reference.md), and
 [skill/SKILL.md](skill/SKILL.md) has many more examples. The main ideas:
 
-**Triggers** wake on a schedule (`every`, `cron`, `at`), on file changes (`file`), on each line
-from a long-running command (`stream`), or only when something fires them (no source, just a
-`description`). A trigger can also check something on each wake (`probe`, such as fetching a
-page) and fire only when the result changed:
+**Triggers** wake on file changes (`file`), on each line from a long-running command
+(`stream`), only when something fires them (no source, just a `description`), or on a schedule
+(`every`, `cron`, `at`). A trigger can also check something on each wake (`probe`, such as
+fetching a page) and fire only when the result changed:
 
 ```yaml
 # config/triggers/example-com.yaml: fires when the page changes
-cron: "*/10 * * * *"
+every: 10m
 probe:
   http: {url: "https://example.com/"}
 ```
@@ -264,20 +300,9 @@ can also turn triggers on or off (`enable`, `disable`), or fire another trigger 
 rule can start the next.
 
 **Prompts in the rule.** A rule keeps longer texts, such as an agent's prompt, in its own file
-under `templates:`, and feeds one to a command with `stdin: {template: <name>}`:
-
-```yaml
-# config/rules/morning-summary.yaml
-on: weekday_9am
-do:
-  - exec: [pi, -p, --no-session]
-    stdin: {template: summary.md}
-    timeout: 15m
-templates:
-  summary.md: |
-    Write my summary for {{ date(now, tz) }} to ../summary.html: my calendar, and the MRs
-    waiting for my review. Only read; never post, send or change anything.
-```
+under `templates:`, and feeds one to a command with `stdin: {template: <name>}`, as the homelab
+rule above does. Without `stdin:`, a command gets the event as JSON on stdin; `stdin: ""` gives
+it nothing.
 
 **Only once.** `once: true` makes a trigger fire once and turn itself off; a rule can arm it
 again with an `enable:` step. For example, catch the first error after each deploy:
@@ -357,6 +382,8 @@ zone it uses, and where it came from, when it starts. In conditions, `tz` is tha
 
 - Relative paths (`file: ../inbox`, a command's working directory) are from the `config/`
   folder.
+- Put an expression that starts with `!` in quotes (`if: '!(...)'`): YAML reads a leading `!`
+  as a tag and drops it, and the error then names only the rest of the line.
 - Commands find programs in `config/bin/` first, then on the usual PATH (`~/.local/bin`,
   `~/.cargo/bin`, Homebrew or Linuxbrew, `/usr/local/bin`, `/usr/bin`, `/snap/bin` and the
   like). A program elsewhere needs its full path.
