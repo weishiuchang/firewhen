@@ -490,7 +490,7 @@ fn watch_polled(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{TestClock, ms};
+    use crate::tests::{TestClock, ms, temp_root};
     use notify::event::{Event, EventKind, Flag};
     use std::path::Path;
 
@@ -537,8 +537,7 @@ mod tests {
     // incomplete.
     #[tokio::test]
     async fn lost_events_wake_as_truncated() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let (_dir, root) = temp_root();
         let (mut src, _cell) = source(&root, FileWatchMode::Native).await;
         let from = origin(&src, &root);
         let rescan = Event::new(EventKind::Other).set_flag(Flag::Rescan);
@@ -550,8 +549,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_path_over_the_watch_limit_is_polled() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let (_dir, root) = temp_root();
         let (mut src, cell) = source(&root, FileWatchMode::Native).await;
         let from = origin(&src, &root);
         // A stale report (from a watch replaced since) changes nothing.
@@ -559,13 +557,14 @@ mod tests {
         src.inbox.push(Some(&stale), Report::Error(fw_watch::Error::Limit));
         src.inbox.push(Some(&from), Report::Error(fw_watch::Error::Limit));
         let file = root.join("x.txt");
+        // The status says "polled" once polling took its snapshot of the folder, so a write
+        // from then on is reported.
         let writer = {
             let (cell, file) = (Arc::clone(&cell), file.clone());
             tokio::spawn(async move {
                 while !cell.lock().source_error.as_deref().unwrap_or("").contains("polled") {
                     tokio::time::sleep(ms(10)).await;
                 }
-                tokio::time::sleep(ms(200)).await;
                 std::fs::write(&file, "1").unwrap();
             })
         };
@@ -584,9 +583,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_path_polled_for_the_watch_limit_that_goes_waits_until_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("w");
-        std::fs::create_dir(&root).unwrap();
+        let (_dir, root) = temp_root();
         let (mut src, cell) = source(&root, FileWatchMode::Native).await;
         let from = origin(&src, &root);
         src.inbox.push(Some(&from), Report::Error(fw_watch::Error::Limit));
@@ -619,9 +616,7 @@ mod tests {
     // clock checks run here), so it is back within a few intervals, and its return is reported.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_polled_path_that_goes_is_reported_back_within_a_few_polls() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("w");
-        std::fs::create_dir(&root).unwrap();
+        let (_dir, root) = temp_root();
         let (mut src, cell) = source(&root, FileWatchMode::Poll).await;
         assert_eq!(polled(&src), 1);
         assert!(src.missing.is_empty() && src.retry_at.is_none() && src.need.is_none());

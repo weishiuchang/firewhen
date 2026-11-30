@@ -26,19 +26,19 @@ fn file_trigger(root: &Path, poll: Option<Duration>) -> Arc<CompiledTrigger> {
     Arc::new(trig("inbox", WakeSource::File { paths: vec![root.to_path_buf()], poll }))
 }
 
-fn temp_root() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    (dir, root)
-}
-
-/// Writes probe files until the trigger reports one: `apply` returns before the trigger's task
-/// has started its watch, and a watch reports only changes made after it starts.
+/// Makes probe folders until the trigger reports one, then waits for the wake that names the
+/// last: `apply` returns before the trigger's task has started its watch, and a watch reports
+/// only changes made after it starts. A watch that reported one probe reports every later one,
+/// in order, so once the last is reported, no probe wake is still to come. (A folder, not a
+/// file: making one is a single change.)
 async fn until_watching(h: &mut H, root: &Path) {
     for i in 0..50 {
-        std::fs::write(root.join(format!("probe-{i}")), "").unwrap();
-        if h.event(ms(200)).await.is_some() {
-            let _ = h.events_for(ms(400)).await;
+        let probe = format!("probe-{i}");
+        std::fs::create_dir(root.join(&probe)).unwrap();
+        if let Some(e) = h.event(ms(200)).await {
+            if !names(std::slice::from_ref(&e)).contains(&probe) {
+                until_wake_naming(h, &probe).await;
+            }
             return;
         }
     }
@@ -101,8 +101,8 @@ async fn until_wake_naming(h: &mut H, name: &str) {
 
 /// A path missing at start is looked for on the clock checks (every minute in production, 50 ms
 /// here), or every poll interval when polled. FSEvents can report the path's own creation after
-/// the watch started, as a wake of its own (on a busy machine, it numbers the event after the
-/// watch took its starting point).
+/// the watch started, as a wake of its own (FSEvents numbers a change a moment after it is made,
+/// which can be after the watch took its starting point).
 async fn missing_path_is_watched_once_it_exists(poll: Option<Duration>) {
     let (_dir, root) = temp_root();
     let later = root.join("later");

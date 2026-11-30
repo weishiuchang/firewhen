@@ -24,6 +24,7 @@ use fw_core::spec::{FileWatchMode, Missed, TriggerSpec};
 use fw_core::state::StateStore;
 use fw_expr::{Program, Template};
 use parking_lot::Mutex;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -31,6 +32,40 @@ use tokio::sync::{broadcast, mpsc};
 
 pub(crate) fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
+}
+
+/// A temp folder for a file test, and the folder in it to watch (resolved, as watches report
+/// paths), made so that no watch reports its creation. FSEvents numbers a change a moment after
+/// it is made, so a watch started right after a folder was made usually reports the folder's
+/// creation. So this returns once FSEvents has numbered it: it watches the temp folder, writes
+/// a file there (beside the folder to watch, so watches of that folder never see it) and waits
+/// for the file's report, as FSEvents numbers changes in the order they are made. inotify and
+/// polling never report changes made before a watch started.
+pub(crate) fn temp_root() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().canonicalize().unwrap();
+    let root = parent.join("root");
+    std::fs::create_dir(&root).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        use fw_watch::{RecursiveMode, Report};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watch = fw_watch::watch(&parent, RecursiveMode::NonRecursive, move |r| {
+            let _ = tx.send(r);
+        })
+        .unwrap();
+        let marker = parent.join("numbered");
+        std::fs::write(&marker, "").unwrap();
+        loop {
+            let report = rx.recv_timeout(Duration::from_secs(5)).expect("the marker's report");
+            if let Report::Event(e) = report
+                && e.paths.contains(&marker)
+            {
+                break;
+            }
+        }
+    }
+    (dir, root)
 }
 
 /// Real time plus a test-controlled offset, or a time it stands still at.
