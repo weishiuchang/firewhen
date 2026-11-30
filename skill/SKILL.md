@@ -16,8 +16,9 @@ list: [reference.md](reference.md).
 ## Reaching it
 
 Check it is up: `curl -sS http://127.0.0.1:7790/healthz` prints `ok`. If the connection is
-refused, the service is not running: tell the user (`scripts/install.sh` in the firewhen
-repository installs and starts it); don't start it yourself.
+refused, the service is not running: tell the user (the install command in firewhen's README,
+`curl -fsSL https://github.com/weishiuchang/firewhen/releases/latest/download/install.sh | bash`,
+installs and starts it); don't start it yourself.
 
 **The web page** at **http://127.0.0.1:7790/** shows every trigger and rule with its state, the
 run history with each step's output, and an editor. Users can turn it off and work with

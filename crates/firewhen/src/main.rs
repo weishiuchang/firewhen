@@ -125,9 +125,9 @@ fn parse_json(what: &str, arg: Option<&str>) -> Result<Option<Value>> {
         .transpose()
 }
 
-fn print(v: &Value) -> Result<ExitCode> {
+fn print(v: &Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 async fn run(cli: Cli) -> Result<ExitCode> {
@@ -158,10 +158,14 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             println!("vacuumed: {} -> {}", size(v.before_bytes), size(v.after_bytes));
             Ok(ExitCode::SUCCESS)
         }
-        Command::Status => print(&Client::from_env()?.get(&["api", "status"]).await?),
+        Command::Status => {
+            print(&Client::from_env()?.get(&["api", "status"]).await?)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Emit { trigger, json } => {
             let body = parse_json("the payload", json.as_deref())?.unwrap_or_else(|| json!({}));
-            print(&Client::from_env()?.post(&["api", "events", trigger], Some(&body)).await?)
+            print(&Client::from_env()?.post(&["api", "events", trigger], Some(&body)).await?)?;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Call { server, tool, json } => {
             let args = parse_json("the arguments", json.as_deref())?.unwrap_or_else(|| json!({}));
@@ -176,7 +180,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(event) = parse_json("the event", json.as_deref())? {
                 body["event"] = event;
             }
-            print(&Client::from_env()?.post(&["api", "rules", rule, "test"], Some(&body)).await?)
+            print(&Client::from_env()?.post(&["api", "rules", rule, "test"], Some(&body)).await?)?;
+            Ok(ExitCode::SUCCESS)
         }
     }
 }

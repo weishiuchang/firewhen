@@ -19,7 +19,7 @@
 # - Publish it on the same port (`-p 127.0.0.1:7790:7790`); another host port must be added to
 #   FIREWHEN_ALLOWED_HOSTS (e.g. `127.0.0.1:7793`), or the Host check refuses requests.
 
-FROM rust:1.95-alpine AS builder
+FROM rust:1.100-alpine AS builder
 
 # The optional extra root certificate, trusted before anything touches the network (apk, cargo).
 RUN --mount=type=secret,id=ca \
@@ -45,6 +45,12 @@ RUN readelf -l /firewhen > /tmp/phdrs \
  && if grep -q INTERP /tmp/phdrs; then echo "firewhen is not statically linked" >&2; exit 1; fi \
  && rm /tmp/phdrs
 
+# The bare binary, for release archives (.github/workflows/ci.yml):
+#   docker build -f docker/Dockerfile --target binary -o out .
+FROM scratch AS binary
+COPY --from=builder /firewhen /firewhen
+
+# The image (the default target).
 FROM busybox:1.37-musl
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /firewhen /usr/local/bin/firewhen

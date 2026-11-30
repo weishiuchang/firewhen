@@ -1,0 +1,363 @@
+# Every push: test on Linux and macOS, build the binaries, and push the container image
+# ghcr.io/<owner>/firewhen (linux/amd64 + linux/arm64) tagged:
+#
+# - <short sha> and <branch>: any branch
+# - latest: main
+# - <version>, <major>.<minor>, <major>: a release tag
+#
+# A release tag (the workspace version from Cargo.toml, e.g. 0.2.0, or 0.2.0-rc.1 for a
+# pre-release) on a commit that is on main also publishes a GitHub release with the archives,
+# SHA256SUMS, install.sh and uninstall.sh. A tag that isn't on main, or doesn't match the
+# version, fails the run and publishes nothing.
+#
+# Pull requests from forks are tested and built, without pushing anything; a branch of this
+# repository is already covered by its push.
+
+name: CI
+
+on:
+  push:
+    branches:
+    - '**'
+    tags:
+    - '[0-9]+.[0-9]+.[0-9]+*'
+  pull_request:
+    branches:
+    - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only branches other than main drop a superseded run; main and tags always finish.
+  cancel-in-progress: ${{ github.ref_type == 'branch' && github.ref != 'refs/heads/main' }}
+
+env:
+  # The MSRV (Cargo.toml rust-version, docker/Dockerfile): new stable lints can't break CI.
+  RUST_VERSION: "1.100"
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  # Decides whether this run is a release, and refuses a release tag that isn't on main or
+  # doesn't match the version. Every other job needs it, so a refusal stops them all.
+  gate:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Check the tag
+      id: check
+      run: |
+        if [ "$GITHUB_REF_TYPE" != tag ]; then
+          echo "release=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          echo "::error::Tag $GITHUB_REF_NAME ($GITHUB_SHA) is not on main. Push main first, then tag a commit on it."
+          exit 1
+        fi
+        version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+        if [ "$version" != "$GITHUB_REF_NAME" ]; then
+          echo "::error::Tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml ($version)."
+          exit 1
+        fi
+        echo "release=true" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install Rust
+      run: |
+        rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+        rustup default "$RUST_VERSION"
+
+    - name: Cache cargo
+      uses: Swatinem/rust-cache@v2
+
+    - name: Format
+      if: runner.os == 'Linux'
+      run: cargo fmt --check
+
+    - name: Clippy
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+    - name: Test
+      run: cargo test --workspace --locked
+
+    - name: Docs
+      if: runner.os == 'Linux'
+      env:
+        RUSTDOCFLAGS: -D warnings
+      run: cargo doc --workspace --no-deps --locked
+
+    - name: Web page script
+      if: runner.os == 'Linux'
+      run: node --check web/app.js
+
+  # A static musl binary and the image, built by docker/Dockerfile on a native runner per
+  # architecture. The image is pushed by digest; the image job tags the multi-arch index.
+  linux:
+    needs: gate
+    strategy:
+      matrix:
+        include:
+        - arch: x86_64
+          platform: linux/amd64
+          runner: ubuntu-24.04
+        - arch: aarch64
+          platform: linux/arm64
+          runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+
+    - name: Log in to GHCR
+      if: github.event_name == 'push'
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Image labels
+      id: meta
+      uses: docker/metadata-action@v6
+      with:
+        images: ${{ env.IMAGE }}
+
+    - name: Build image
+      id: image
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: docker/Dockerfile
+        platforms: ${{ matrix.platform }}
+        labels: ${{ steps.meta.outputs.labels }}
+        outputs: ${{ github.event_name == 'push' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
+        cache-from: type=gha,scope=linux-${{ matrix.arch }}
+        cache-to: type=gha,mode=max,scope=linux-${{ matrix.arch }}
+
+    - name: Keep the image digest
+      if: github.event_name == 'push'
+      env:
+        DIGEST: ${{ steps.image.outputs.digest }}
+      run: |
+        mkdir -p digests
+        touch "digests/${DIGEST#sha256:}"
+
+    - name: Upload the image digest
+      if: github.event_name == 'push'
+      uses: actions/upload-artifact@v7
+      with:
+        name: digest-${{ matrix.arch }}
+        path: digests/*
+        if-no-files-found: error
+        retention-days: 1
+
+    # The same builder stage as the image (cached just above), exported as a bare file.
+    - name: Build binary
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: docker/Dockerfile
+        target: binary
+        platforms: ${{ matrix.platform }}
+        provenance: false
+        outputs: type=local,dest=out
+        cache-from: type=gha,scope=linux-${{ matrix.arch }}
+
+    - name: Package
+      run: |
+        file out/firewhen
+        out/firewhen --version
+        name=firewhen-linux-${{ matrix.arch }}
+        mkdir -p "dist/$name"
+        cp -R out/firewhen LICENSE README.md skill "dist/$name/"
+        tar -C dist -czf "dist/$name.tar.gz" "$name"
+
+    - name: Upload archive
+      uses: actions/upload-artifact@v7
+      with:
+        name: bin-linux-${{ matrix.arch }}
+        path: dist/*.tar.gz
+        if-no-files-found: error
+        retention-days: 14
+
+  # macOS has no fully static binaries: only its system libraries and frameworks are linked
+  # dynamically, which the check below enforces. Both architectures build on the arm64 runner.
+  macos:
+    needs: gate
+    strategy:
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: macos-latest
+    env:
+      TARGET: ${{ matrix.arch }}-apple-darwin
+      # The first macOS on Apple silicon; also the floor for the C code (aws-lc, SQLite).
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install Rust
+      run: |
+        rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+        rustup default "$RUST_VERSION"
+
+    - name: Cache cargo
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ matrix.arch }}
+
+    - name: Build binary
+      run: cargo build --release --locked -p firewhen --target "$TARGET"
+
+    - name: Check binary
+      run: |
+        bin="target/$TARGET/release/firewhen"
+        file "$bin"
+        otool -L "$bin"
+        other=$(otool -L "$bin" | tail -n +2 | awk '{print $1}' |
+          grep -vE '^(/usr/lib/|/System/Library/)' || true)
+        if [ -n "$other" ]; then
+          echo "::error::firewhen links libraries that aren't part of macOS: $other"
+          exit 1
+        fi
+        if [ "$(uname -m)" = arm64 ] && [ "${{ matrix.arch }}" = aarch64 ]; then
+          # Apple silicon refuses to run an unsigned binary: the linker's ad-hoc signature
+          # must survive stripping.
+          codesign --verify --verbose "$bin"
+          "$bin" --version
+        fi
+
+    - name: Package
+      run: |
+        name=firewhen-macos-${{ matrix.arch }}
+        mkdir -p "dist/$name"
+        cp -R "target/$TARGET/release/firewhen" LICENSE README.md skill "dist/$name/"
+        tar -C dist -czf "dist/$name.tar.gz" "$name"
+
+    - name: Upload archive
+      uses: actions/upload-artifact@v7
+      with:
+        name: bin-macos-${{ matrix.arch }}
+        path: dist/*.tar.gz
+        if-no-files-found: error
+        retention-days: 14
+
+  # Tags the multi-arch image once the tests pass.
+  image:
+    needs: [gate, test, linux]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+    - name: Download image digests
+      uses: actions/download-artifact@v8
+      with:
+        pattern: digest-*
+        path: digests
+        merge-multiple: true
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+
+    - name: Log in to GHCR
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Image tags
+      id: meta
+      uses: docker/metadata-action@v6
+      with:
+        images: ${{ env.IMAGE }}
+        tags: |
+          type=sha,format=short,prefix=
+          type=ref,event=branch
+          type=semver,pattern={{version}}
+          type=semver,pattern={{major}}.{{minor}}
+          type=semver,pattern={{major}}
+          type=raw,value=latest,enable={{is_default_branch}}
+
+    - name: Tag the multi-arch image
+      working-directory: digests
+      run: |
+        tags=()
+        while IFS= read -r tag; do
+          [ -n "$tag" ] && tags+=(-t "$tag")
+        done <<< "$DOCKER_METADATA_OUTPUT_TAGS"
+        sources=()
+        for digest in *; do
+          sources+=("$IMAGE@sha256:$digest")
+        done
+        docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+        docker buildx imagetools inspect "$IMAGE:$DOCKER_METADATA_OUTPUT_VERSION"
+
+  release:
+    needs: [gate, test, linux, macos, image]
+    if: needs.gate.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Download archives
+      uses: actions/download-artifact@v8
+      with:
+        pattern: bin-*
+        path: dist
+        merge-multiple: true
+
+    # Asset names carry no version, so .../releases/latest/download/<asset> always works.
+    - name: Assemble the release
+      run: |
+        cp scripts/install.sh scripts/uninstall.sh dist/
+        cd dist
+        sha256sum -- * > SHA256SUMS
+        cat SHA256SUMS
+
+    - name: Publish the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        flags=()
+        # A pre-release (0.2.0-rc.1) is never "latest", so curl | bash installs skip it.
+        case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+        gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+          --title "firewhen $GITHUB_REF_NAME" --generate-notes "${flags[@]}"

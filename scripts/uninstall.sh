@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Stop firewhen and remove what scripts/install.sh added: the service (the launchd agent on
-# macOS, the systemd user unit on Linux) and ~/.local/bin/firewhen. Triggers, rules and history
-# in the data folder (~/.local/share/firewhen by default) are kept.
+# Stop firewhen and remove what install.sh added: the service (the launchd agent on macOS, the
+# systemd user unit on Linux), ~/.local/bin/firewhen and the agent skill at
+# ~/.agents/skills/firewhen (unless that is a symlink, which install.sh never makes). Triggers,
+# rules and history in the data folder (~/.local/share/firewhen by default) are kept. Run scripts/uninstall.sh in a checkout,
+# or without one:
+#   curl -fsSL https://github.com/weishiuchang/firewhen/releases/latest/download/uninstall.sh | bash
 set -euo pipefail
 
 case "$(uname -s)" in
@@ -21,10 +24,16 @@ case "$(uname -s)" in
     fi
     ;;
   *)
-    echo "scripts/uninstall.sh supports macOS (launchd) and Linux with systemd." >&2
+    echo "uninstall.sh supports macOS (launchd) and Linux with systemd." >&2
     exit 1
     ;;
 esac
 rm -f "$HOME/.local/bin/firewhen"
+skill_dir="$HOME/.agents/skills/firewhen"
+if [ -L "$skill_dir" ]; then
+  echo "Your link $skill_dir was kept; remove it with: rm '$skill_dir'" >&2
+else
+  rm -rf "$skill_dir"
+fi
 echo "firewhen is stopped and removed. Your data is still in its folder" \
   "(~/.local/share/firewhen by default)."

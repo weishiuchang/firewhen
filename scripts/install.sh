@@ -1,13 +1,111 @@
 #!/usr/bin/env bash
-# Build firewhen and run it as your own service, started at login and restarted if it exits: a
+# Install firewhen and run it as your own service, started at login and restarted if it exits: a
 # launchd agent on macOS (~/Library/LaunchAgents/local.firewhen.plist), a systemd user unit on
-# Linux (~/.config/systemd/user/firewhen.service). Installs ~/.local/bin/firewhen, then
-# (re)starts the service. Re-run to upgrade; environment variables you added to the plist or the
-# unit are kept. Data (~/.local/share/firewhen by default) is left alone. Undo with
-# scripts/uninstall.sh.
+# Linux (~/.config/systemd/user/firewhen.service). Installs ~/.local/bin/firewhen and the agent
+# skill at ~/.agents/skills/firewhen, then (re)starts the service. Re-run to upgrade; environment
+# variables you added to the plist or the unit are kept. Data (~/.local/share/firewhen by
+# default) is left alone. Undo with uninstall.sh.
+#
+# Where the program comes from:
+# - From a release (macOS or Linux, x86_64 or arm64), when the script isn't run from a checkout:
+#     curl -fsSL https://github.com/weishiuchang/firewhen/releases/latest/download/install.sh | bash
+#   FIREWHEN_VERSION=<version> picks a release instead of the latest (also from a checkout):
+#     curl -fsSL …/install.sh | FIREWHEN_VERSION=0.2.0 bash
+# - Built from source, when run as scripts/install.sh in a checkout.
 set -euo pipefail
 
+repo=weishiuchang/firewhen
 bin="$HOME/.local/bin/firewhen"
+skill_dir="$HOME/.agents/skills/firewhen"
+
+# Sets src_dir to the checkout this script is in, or leaves it empty to download a release.
+# Piped into bash, the script has no file (BASH_SOURCE is empty).
+src_dir=""
+if [ -z "${FIREWHEN_VERSION:-}" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
+  here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+  if [ -f "$here/crates/firewhen/Cargo.toml" ]; then src_dir=$here; fi
+fi
+
+# Builds the checkout's release binary; sets new_bin to it and new_skill to the checkout's skill.
+build_binary() {
+  new_skill="$src_dir/skill"
+  cd "$src_dir"
+  command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
+  cargo build --release --locked -p firewhen
+  # The build is in cargo's target folder, which CARGO_TARGET_DIR or build.target-dir may move.
+  local target
+  target=$(cargo metadata --no-deps --format-version 1 |
+    sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+  new_bin="$target/release/firewhen"
+  if [ ! -x "$new_bin" ]; then
+    echo "No firewhen binary in cargo's target folder (${target:-not found}/release)." >&2
+    exit 1
+  fi
+}
+
+# Downloads this machine's release archive, checks it against the release's SHA256SUMS and
+# unpacks it into a temporary folder (removed on exit); sets new_bin and new_skill to the binary
+# and the skill in it.
+download_binary() {
+  local platform arch asset base
+  case "$os" in
+    Darwin) platform=macos ;;
+    Linux) platform=linux ;;
+  esac
+  case "$(uname -m)" in
+    x86_64 | amd64) arch=x86_64 ;;
+    arm64 | aarch64) arch=aarch64 ;;
+    *)
+      echo "No firewhen release for $(uname -m); build it from source (README, Install)." >&2
+      exit 1
+      ;;
+  esac
+  asset="firewhen-$platform-$arch"
+  case "${FIREWHEN_VERSION:-latest}" in
+    latest) base="https://github.com/$repo/releases/latest/download" ;;
+    *) base="https://github.com/$repo/releases/download/$FIREWHEN_VERSION" ;;
+  esac
+
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  echo "Downloading $base/$asset.tar.gz" >&2
+  if ! curl -fsSL --retry 3 -o "$tmp/$asset.tar.gz" "$base/$asset.tar.gz" ||
+    ! curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"; then
+    echo "Could not download firewhen ${FIREWHEN_VERSION:-latest} for $platform $arch" \
+      "(releases: https://github.com/$repo/releases)." >&2
+    exit 1
+  fi
+  if ! grep " $asset.tar.gz\$" "$tmp/SHA256SUMS" >"$tmp/want" || ! (
+    cd "$tmp"
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum -c want
+    else
+      shasum -a 256 -c want
+    fi
+  ) >/dev/null; then
+    echo "$asset.tar.gz doesn't match the release's SHA256SUMS; nothing was installed." >&2
+    exit 1
+  fi
+  tar -xzf "$tmp/$asset.tar.gz" -C "$tmp"
+  new_bin="$tmp/$asset/firewhen"
+  new_skill="$tmp/$asset/skill"
+}
+
+# Puts the agent skill at skill_dir, replacing the copy an earlier install put there, so it
+# matches the installed version. A symlink there (to a checkout's skill/, say) is yours: it is
+# left alone.
+install_skill() {
+  if [ -L "$skill_dir" ]; then
+    echo "Left your link $skill_dir -> $(readlink "$skill_dir") in place." >&2
+    return
+  fi
+  mkdir -p "$(dirname "$skill_dir")"
+  rm -rf "$skill_dir.new"
+  cp -R "$new_skill" "$skill_dir.new"
+  rm -rf "$skill_dir"
+  mv "$skill_dir.new" "$skill_dir"
+  echo "Installed the agent skill at $skill_dir" >&2
+}
 
 install_launchd() {
   local label=local.firewhen domain plist
@@ -82,7 +180,7 @@ install_systemd() {
   # only firewhen, which soft-stops its runs (as under launchd); processes left after it exits
   # are killed. Its messages go to the journal (journalctl --user -u firewhen); no log files.
   {
-    echo "# Written by firewhen's scripts/install.sh; re-running it rewrites this file. It keeps"
+    echo "# Written by firewhen's install.sh; re-running it rewrites this file. It keeps"
     echo "# the Environment= and EnvironmentFile= lines you add; for other settings, use"
     echo "# \`systemctl --user edit firewhen\`."
     echo "[Unit]"
@@ -124,37 +222,33 @@ case "$os" in
   Darwin) ;;
   Linux)
     if ! systemctl --user show-environment >/dev/null 2>&1; then
-      echo "No systemd user manager (\`systemctl --user\` fails): build with" \
-        "\`cargo build --release\` and run \`target/release/firewhen serve\` yourself," \
-        "or use docker/Dockerfile." >&2
+      echo "No systemd user manager (\`systemctl --user\` fails): run \`firewhen serve\`" \
+        "yourself (from a release archive at https://github.com/$repo/releases), or use" \
+        "the container image ghcr.io/$repo." >&2
       exit 1
     fi
     ;;
   *)
-    echo "scripts/install.sh supports macOS (launchd) and Linux with systemd." >&2
+    echo "install.sh supports macOS (launchd) and Linux with systemd." >&2
     exit 1
     ;;
 esac
 if ! command -v curl >/dev/null 2>&1; then
-  echo "scripts/install.sh needs curl, to check that the service answers." >&2
+  echo "install.sh needs curl, to download firewhen and check that the service answers." >&2
   exit 1
 fi
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
-cargo build --release --locked -p firewhen
-# The build is in cargo's target folder, which CARGO_TARGET_DIR or build.target-dir may move.
-target=$(cargo metadata --no-deps --format-version 1 |
-  sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
-if [ ! -x "$target/release/firewhen" ]; then
-  echo "No firewhen binary in cargo's target folder (${target:-not found}/release)." >&2
-  exit 1
-fi
+new_bin=""
+new_skill=""
+tmp=""
+if [ -n "$src_dir" ]; then build_binary; else download_binary; fi
 
 # Replace the binary in one step: a running service keeps its open copy until it restarts.
 mkdir -p "$(dirname "$bin")"
-install -m 0755 "$target/release/firewhen" "$bin.new"
+install -m 0755 "$new_bin" "$bin.new"
 mv -f "$bin.new" "$bin"
+echo "Installed $("$bin" --version) at $bin" >&2
+install_skill
 
 # The PATH that rules' commands see (config/bin/ goes first): the service manager's own lacks
 # your and Homebrew's directories (launchd's is only /usr/bin:/bin:/usr/sbin:/sbin).

@@ -878,6 +878,23 @@ async fn poll_watcher_reports_changes() {
     watcher_reports_changes(FileWatchMode::Poll).await;
 }
 
+/// Wait until the watcher has reported everything that happened before now, such as `setup()`
+/// creating the layout. FSEvents can deliver those late on a busy machine (it numbers events
+/// after the watch took its starting point), later than `settle` waits. A change written now
+/// in each watched folder is reported after every earlier one there, so once each is, nothing
+/// older is on its way.
+async fn catch_up(root: &Path, rx: &mut tokio::sync::mpsc::Receiver<()>) {
+    for (rel, text) in [
+        ("firewhen.yaml", "tz: UTC\n"),
+        ("triggers/barrier.yaml", "every: 1m\n"),
+        ("rules/barrier.yaml", "on: barrier\ndo: [{exec: [echo]}]\n"),
+    ] {
+        put(root, rel, text);
+        expect_change(rx, rel).await;
+        settle(rx).await;
+    }
+}
+
 /// No reload within `window`.
 async fn expect_quiet(rx: &mut tokio::sync::mpsc::Receiver<()>, window: Duration, what: &str) {
     assert!(tokio::time::timeout(window, rx.recv()).await.is_err(), "reloaded for {what}");
@@ -889,7 +906,7 @@ async fn watcher_reloads_only_for_what_load_reads(mode: FileWatchMode) {
     let (_d, mgr) = setup();
     let root = mgr.root();
     let mut rx = mgr.watch(mode, Duration::from_millis(50)).unwrap();
-    settle(&mut rx).await;
+    catch_up(root, &mut rx).await;
     put(root, "bin/tool.sh", "#!/bin/sh\n");
     put(root, "bin/venv/lib/site.py", "x = 1\n");
     put(root, "out.txt", "written by a rule");

@@ -13,6 +13,12 @@ use tokio::time::Instant;
 /// How long a condition may take to become true.
 const PATIENCE: Duration = Duration::from_secs(8);
 
+/// How long a stopped service's data folder may still look locked. Between its fork and its
+/// exec, a command another test is starting holds a copy of every file this process has open,
+/// the lock included: std forks, rather than `posix_spawn`s, a command that sets `PATH` and names
+/// a bare program, as exec steps do. Only tests run several services in one process.
+const LOCK_GRACE: Duration = Duration::from_secs(2);
+
 struct Fw {
     svc: Option<Service>,
     dir: TempDir,
@@ -39,11 +45,27 @@ async fn start_in(dir: TempDir, token: Option<&str>) -> Fw {
     let mut opts = ServeOptions::new(dir.path());
     opts.listen = Some("127.0.0.1:0".into());
     opts.token = token.map(String::from);
-    let svc = Service::start(opts).await.unwrap();
+    let svc = unless_locked(|| Service::start(opts.clone())).await.unwrap();
     let port = svc.local_addr().port();
     fw_actions::install_crypto_provider();
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     Fw { svc: Some(svc), dir, port, http }
+}
+
+/// Runs `f` again while it fails on a data folder's lock, for up to `LOCK_GRACE`: starting a
+/// service, or vacuuming, on a data folder whose service just stopped.
+async fn unless_locked<T, F: Future<Output = anyhow::Result<T>>>(
+    mut f: impl FnMut() -> F,
+) -> anyhow::Result<T> {
+    let deadline = Instant::now() + LOCK_GRACE;
+    loop {
+        let res = f().await;
+        let locked = matches!(&res, Err(e) if format!("{e:#}").contains("stop it first"));
+        if !locked || Instant::now() >= deadline {
+            return res;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 impl Fw {
@@ -636,7 +658,7 @@ async fn restart_keeps_trigger_state_and_vacuum_waits_for_stop() {
     assert!(err.to_string().contains("already using"), "{err}");
 
     let dir = fw.stop().await;
-    let v = firewhen::vacuum(dir.path()).unwrap();
+    let v = unless_locked(|| async { firewhen::vacuum(dir.path()) }).await.unwrap();
     assert!(v.after_bytes > 0 && v.after_bytes <= v.before_bytes, "{v:?}");
 
     let fw = start_in(dir, None).await;
@@ -769,7 +791,8 @@ async fn once_triggers_turn_themselves_off_and_steps_turn_them_back_on() {
             .any(|t| t["name"] == "lonely" && t["enabled"] == false)
     })
     .await;
-    assert_eq!(fw.get_ok("/api/status").await["fired"], 2);
+    // The trigger turns off before its event reaches the engine, which counts it: wait for both.
+    fw.wait_for("/api/status", "lonely's event to count", |v| v["fired"] == 2).await;
 
     // enable/disable steps: first and lonely come back, rearm turns itself off.
     assert_eq!(fw.emit("rearm", json!({})).await["fired"], true);
@@ -825,7 +848,7 @@ async fn the_data_dir_is_private() {
         if let Some(c) = config {
             opts.config_dir = c.to_path_buf();
         }
-        Service::start(opts)
+        unless_locked(move || Service::start(opts.clone()))
     };
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("new/data");

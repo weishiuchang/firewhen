@@ -86,8 +86,23 @@ async fn poll_from_settings() {
     writes_become_batched_wakes(harness_with(settings, StateStore::default()), root, None).await;
 }
 
+/// Waits up to 3 s for a wake that names a file called `name`, skipping others.
+async fn until_wake_naming(h: &mut H, name: &str) {
+    let deadline = tokio::time::Instant::now() + ms(3000);
+    let mut others = Vec::new();
+    while let Ok(Some(e)) = tokio::time::timeout_at(deadline, h.events.recv()).await {
+        if names(std::slice::from_ref(&e)).contains(name) {
+            return;
+        }
+        others.push(paths(&e));
+    }
+    panic!("no wake naming {name}; other wakes: {others:?}");
+}
+
 /// A path missing at start is looked for on the clock checks (every minute in production, 50 ms
-/// here), or every poll interval when polled.
+/// here), or every poll interval when polled. FSEvents can report the path's own creation after
+/// the watch started, as a wake of its own (on a busy machine, it numbers the event after the
+/// watch took its starting point).
 async fn missing_path_is_watched_once_it_exists(poll: Option<Duration>) {
     let (_dir, root) = temp_root();
     let later = root.join("later");
@@ -108,8 +123,7 @@ async fn missing_path_is_watched_once_it_exists(poll: Option<Duration>) {
     }
     tokio::time::sleep(ms(200)).await;
     std::fs::write(later.join("x.txt"), "1").unwrap();
-    let e = h.event(ms(3000)).await.expect("wake after the path appeared");
-    assert!(names(&[e]).contains("x.txt"));
+    until_wake_naming(&mut h, "x.txt").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

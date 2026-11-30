@@ -64,13 +64,45 @@ If the computer was asleep at 9:00, it runs once when it wakes. Any command work
 
 ## Install
 
+On macOS or Linux (x86_64 or arm64), with `curl`:
+
+```bash
+curl -fsSL https://github.com/weishiuchang/firewhen/releases/latest/download/install.sh | bash
+```
+
+This, the install command, downloads firewhen, puts it at `~/.local/bin/firewhen` and its skill
+for agents at `~/.agents/skills/firewhen` (see
+[Letting your agents use it](#letting-your-agents-use-it)), and registers it with the system's
+service manager, so it starts at every login and restarts if it stops. Then open
+http://127.0.0.1:7790/.
+
+- **macOS:** a launchd agent (launchd is macOS's service manager),
+  `~/Library/LaunchAgents/local.firewhen.plist`.
+- **Linux:** a systemd user unit, `~/.config/systemd/user/firewhen.service`. You need systemd
+  with a user session: `systemctl --user status` must work. It runs while you are logged in. To
+  start it at boot and keep it running after you log out (on a server, say), turn on lingering
+  for your account once: `loginctl enable-linger "$USER"`. The script reminds you when it is
+  off.
+- Run the same command again to update. Environment variables you added to the plist or the
+  unit (such as a token) are kept. For a particular version instead of the latest, end it with
+  `| FIREWHEN_VERSION=0.2.0 bash`.
+- To remove it, which stops it and removes the program, the skill and the service:
+
+  ```bash
+  curl -fsSL https://github.com/weishiuchang/firewhen/releases/latest/download/uninstall.sh | bash
+  ```
+
+  Your triggers, rules and history stay (on Linux, so do drop-ins made with
+  `systemctl --user edit firewhen`).
+
+### From source
+
 You need:
 
-- Rust 1.95 or newer, with `cargo` ([rustup.rs](https://rustup.rs/)).
+- Rust 1.100 or newer, with `cargo` ([rustup.rs](https://rustup.rs/)).
 - A C compiler: on macOS the Xcode Command Line Tools (`xcode-select --install`), on Linux
   `gcc` (Debian and Ubuntu: `build-essential`).
-- `curl`.
-- On Linux, systemd with a user session: `systemctl --user status` must work.
+- `curl`, and on Linux a systemd user session, as above.
 
 In the repository directory:
 
@@ -78,31 +110,23 @@ In the repository directory:
 scripts/install.sh
 ```
 
-This builds firewhen (a minute or two the first time), puts it at `~/.local/bin/firewhen`, and
-registers it with the system's service manager, so it starts at every login and restarts if it
-stops. Then open http://127.0.0.1:7790/.
-
-- **macOS:** a launchd agent (launchd is macOS's service manager),
-  `~/Library/LaunchAgents/local.firewhen.plist`.
-- **Linux:** a systemd user unit, `~/.config/systemd/user/firewhen.service`. It runs while you
-  are logged in. To start it at boot and keep it running after you log out (on a server, say),
-  turn on lingering for your account once: `loginctl enable-linger "$USER"`. The script
-  reminds you when it is off.
-- Run the same command again to update after pulling new code. Environment variables you added
-  to the plist or the unit (such as a token) are kept.
-- `scripts/uninstall.sh` stops it and removes the program and the service; your triggers, rules
-  and history stay (on Linux, so do drop-ins made with `systemctl --user edit firewhen`).
+This builds firewhen (a minute or two the first time) and installs it as above. It is your
+install command: run it again to update after pulling new code, and wherever this README says
+to re-run the install command. `scripts/uninstall.sh` removes it.
 
 ### In a container
 
-`docker/Dockerfile` builds a small image instead, for CI or a host where a container suits
-better. From the repository directory:
+A small image, for CI or a host where a container suits better (linux/amd64 and linux/arm64):
 
 ```bash
-docker build -f docker/Dockerfile -t firewhen .
-docker run -d --init -p 127.0.0.1:7790:7790 -v firewhen:/data -e TZ=Europe/London firewhen
+docker run -d --init -p 127.0.0.1:7790:7790 -v firewhen:/data -e TZ=Europe/London \
+  ghcr.io/weishiuchang/firewhen:latest
 ```
 
+- Tags: `latest` follows the main branch; each release has its version (`0.2.0`), and `0.2`
+  and `0` follow the newest release in that series.
+- To build it yourself instead, from the repository directory:
+  `docker build -f docker/Dockerfile -t firewhen .`
 - Keep `--init` (compose: `init: true`): without it, background processes that your commands
   leave behind pile up as zombies. firewhen warns about this when it starts.
 - It runs as an unprivileged user (uid 65534, "nobody"), which owns `/data` in a new volume. To
@@ -131,10 +155,13 @@ history.
 
 Then give your agents the skill, which teaches the format and a safe way to work: show you
 anything that sends or deletes before saving it, dry-run every rule, and offer failure alerts
-for anything unattended. From the repository directory:
+for anything unattended. The install command puts it at `~/.agents/skills/firewhen`, where pi
+and other agents that read `~/.agents/skills` find it, and replaces it on every update so it
+matches the installed version (a symlink you put there instead is left alone). For an agent that
+reads skills from another folder, link it there, for example for Claude Code:
 
 ```bash
-ln -s "$PWD/skill" ~/.agents/skills/firewhen
+ln -s ~/.agents/skills/firewhen ~/.claude/skills/firewhen
 ```
 
 Agents and scripts can also fire a trigger directly, with data for the rules:
@@ -152,7 +179,7 @@ curl -sS -X POST -d '{"service": "api"}' http://127.0.0.1:7790/api/events/deploy
 | Start again | `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.firewhen.plist` | `systemctl --user start firewhen` |
 | Restart (after changing settings) | `launchctl kickstart -k gui/$(id -u)/local.firewhen` | `systemctl --user restart firewhen` |
 | The service's own messages | stop it, then run `firewhen serve` in a terminal | `journalctl --user -u firewhen` |
-| Update to the latest code | `git pull && scripts/install.sh` | `git pull && scripts/install.sh` |
+| Update | the install command (Install) | the install command (Install) |
 
 Once stopped, it starts again at your next login (on Linux with lingering on, at the next
 boot). To stop everything it does without stopping the service, use **PAUSE** on the web page.
@@ -200,11 +227,11 @@ firewhen.db             the history
 ```
 
 To keep `config/` somewhere else, put its path in the service's environment as
-`FIREWHEN_CONFIG` (re-running `scripts/install.sh` keeps it), and in your shell too, for
+`FIREWHEN_CONFIG` (re-running the install command keeps it), and in your shell too, for
 `firewhen validate`:
 
 - macOS: `plutil -insert EnvironmentVariables.FIREWHEN_CONFIG -string "$HOME/my-config"
-  ~/Library/LaunchAgents/local.firewhen.plist`, then `scripts/install.sh`.
+  ~/Library/LaunchAgents/local.firewhen.plist`, then re-run the install command.
 - Linux: an `Environment=FIREWHEN_CONFIG=/home/you/my-config` line in the `[Service]` section
   of `~/.config/systemd/user/firewhen.service`, then
   `systemctl --user daemon-reload && systemctl --user restart firewhen`.
@@ -338,9 +365,9 @@ zone it uses, and where it came from, when it starts. In conditions, `tz` is tha
   on macOS the Keychain (`security find-generic-password -s <name> -w`), on Linux the Secret
   Service (`secret-tool lookup service <name>`) or a file only you can read. `mcp_servers`
   headers can use `${NAME}` from the service's environment (stored in plain text there;
-  `scripts/install.sh` keeps what you add):
+  the install command keeps what you add):
   - macOS: the `EnvironmentVariables` section of `~/Library/LaunchAgents/local.firewhen.plist`;
-    then run `scripts/install.sh` to restart with it.
+    then re-run the install command to restart with it.
   - Linux: in the `[Service]` section of `~/.config/systemd/user/firewhen.service`, an
     `EnvironmentFile=` line naming a file only you can read (`chmod 600`, one `NAME=value` per
     line), or an `Environment=NAME=value` line; then
@@ -409,7 +436,8 @@ On macOS:
 ```bash
 plutil -insert EnvironmentVariables.FIREWHEN_TOKEN -string "$(openssl rand -hex 32)" \
   ~/Library/LaunchAgents/local.firewhen.plist
-scripts/install.sh
+curl -fsSL https://github.com/weishiuchang/firewhen/releases/latest/download/install.sh | bash
+# (from source: scripts/install.sh)
 export FIREWHEN_TOKEN="$(plutil -extract EnvironmentVariables.FIREWHEN_TOKEN raw \
   ~/Library/LaunchAgents/local.firewhen.plist)"
 ```
@@ -432,12 +460,12 @@ The last line of each gives your shell the token. Then:
   (with `FIREWHEN_TOKEN` exported where pi runs).
 - curl and the `firewhen` client: send `Authorization: Bearer $FIREWHEN_TOKEN` (the client does
   when `FIREWHEN_TOKEN` is set; without it, `firewhen status` answers `401 Unauthorized`).
-- `scripts/install.sh` keeps the token when you update, and doesn't need it in your shell.
+- The install command keeps the token when you update, and doesn't need it in your shell.
 
 To remove it: on macOS, `plutil -remove EnvironmentVariables.FIREWHEN_TOKEN
-~/Library/LaunchAgents/local.firewhen.plist`, then `scripts/install.sh`; on Linux, delete the
-`EnvironmentFile=` line from the unit, then `systemctl --user daemon-reload && systemctl --user
-restart firewhen`.
+~/Library/LaunchAgents/local.firewhen.plist`, then re-run the install command; on Linux,
+delete the `EnvironmentFile=` line from the unit, then
+`systemctl --user daemon-reload && systemctl --user restart firewhen`.
 
 ## Limitations
 

@@ -49,9 +49,17 @@ Priorities, in order: **performance**, **resource use**, **extensibility**.
   - checks the OS before changing anything: macOS, or Linux where `systemctl --user` works
     (otherwise it stops and points to `firewhen serve` or the Dockerfile); any other OS stops. It
     also needs `curl`;
-  - builds the release binary and installs `~/.local/bin/firewhen` in one rename (a running
-    service keeps its open copy until it restarts), taking the binary from cargo's target folder
-    as `cargo metadata` gives it (so `CARGO_TARGET_DIR` and `build.target-dir` work);
+  - gets the binary: run from a checkout (`scripts/install.sh`), it builds the release binary
+    and takes it from cargo's target folder as `cargo metadata` gives it (so `CARGO_TARGET_DIR`
+    and `build.target-dir` work). Otherwise (piped from `curl`, so the script has no file), or
+    with `FIREWHEN_VERSION` set, it downloads `firewhen-<linux|macos>-<x86_64|aarch64>.tar.gz`
+    from the latest GitHub release (or that version's), checks it against the release's
+    `SHA256SUMS` before touching anything, and unpacks it into a temporary folder;
+  - installs `~/.local/bin/firewhen` in one rename (a running service keeps its open copy until
+    it restarts);
+  - copies the agent skill (the checkout's or the archive's `skill/`) to
+    `~/.agents/skills/firewhen`, replacing the copy there, so it matches the installed binary. A
+    symlink there is the user's and is left alone;
   - writes or updates the service definition (below), (re)starts the service, and waits up to
     10 s for `GET /healthz`, which needs no token, at the `FIREWHEN_LISTEN` set in the service
     definition (`0.0.0.0` → `127.0.0.1`, `[::]` → `[::1]`), else `127.0.0.1:7790`. A `listen:`
@@ -78,7 +86,27 @@ Priorities, in order: **performance**, **resource use**, **extensibility**.
     prints how to turn it on (`loginctl enable-linger <user>`) when it is off, and doesn't
     change it: that changes the machine.
 - `scripts/uninstall.sh` stops and removes the service (macOS: `bootout`, the plist; Linux:
-  `disable --now`, the unit, `daemon-reload`, `reset-failed`) and the binary, and keeps the data.
+  `disable --now`, the unit, `daemon-reload`, `reset-failed`), the binary and the skill copy (not
+  a symlink), and keeps the data.
+- **Builds and releases** (`.github/workflows/ci.yml`), on every push:
+  - Tests: `cargo fmt --check`, clippy, tests, docs and `node --check` (§16) on Linux; clippy
+    and tests on macOS. Rust is pinned to the MSRV, so a newer toolchain's lints can't fail a
+    build that passed before.
+  - Linux: `docker/Dockerfile` on a native runner per architecture (amd64, arm64) builds the
+    image and, from the same cached builder stage, the static musl binary (target `binary`).
+    The image `ghcr.io/weishiuchang/firewhen` is tagged, once the tests pass, with the short
+    commit hash and branch name; `latest` on main; the version, `<major>.<minor>` and `<major>`
+    on a release.
+  - macOS: `aarch64` and `x86_64` binaries, built on the arm64 runner for macOS 11 and later.
+    macOS has no fully static binaries; the build fails if one links anything outside
+    `/usr/lib` and `/System/Library`, or if the arm64 binary's ad-hoc signature is invalid.
+  - Archives `firewhen-<os>-<arch>.tar.gz` (the binary, `skill/`, LICENSE, README.md) are kept
+    as run artifacts for 14 days, so a branch's build can be tried.
+  - A release: push a tag equal to the workspace version (`0.2.0`; `0.2.0-rc.1` makes a
+    pre-release, which `latest` skips) on a commit already on main. A tag that isn't on main or
+    doesn't match the version fails the run, and nothing is published. The GitHub release gets
+    the four archives, `SHA256SUMS`, `install.sh` and `uninstall.sh`, under names without the
+    version, so `releases/latest/download/<name>` always works.
 - `scripts/macos-notifications` (macOS only; installed by neither script) is an optional watcher
   for a `stream` trigger: it prints each named macOS distributed notification as a JSON line
   `{name, object, info}`.
@@ -787,7 +815,7 @@ commands use `FIREWHEN_URL` (default `http://127.0.0.1:7790`) and `FIREWHEN_TOKE
 
 | Decision | Reason |
 |---|---|
-| Rust (edition 2024, toolchain 1.95) | lowest idle footprint, no GC; direct access to FSEvents and inotify |
+| Rust (edition 2024, toolchain 1.100) | lowest idle footprint, no GC; direct access to FSEvents and inotify |
 | Cargo workspace, one crate per component, shared core crate of types and traits | components can be built and changed without touching each other's files |
 | tokio, 2 worker threads; one SQLite writer thread | bursts or slow templates can't stall timers; fixed, small thread count |
 | `cel` crate for CEL | maintained, has regex/JSON/time features |
@@ -807,7 +835,7 @@ commands use `FIREWHEN_URL` (default `http://127.0.0.1:7790`) and `FIREWHEN_TOKE
 | Private data directory: created 0700, database 0600, tightened at each start (§2) | on macOS every account shares the `staff` group, so 0755/0644 let other accounts read history (step output, event data) |
 | launchd agent (macOS), systemd user unit (Linux); binary in `~/.local/bin` | starts at login without a terminal; restarts after a crash; no daemon of our own. The plist is edited in place so kept secrets never pass through `plutil`'s arguments; the unit is rewritten but keeps its `Environment=` lines; `KillMode=mixed` gives the same soft stop as launchd (systemd's default signals every process at once, so runs would end killed rather than cancelled) |
 | No reaping as process 1; containers use an init (`--init`) and firewhen warns without one | reaping with `waitpid(-1)` would take the exit statuses tokio waits for |
-| Dockerfile: builder `rust:1.95-alpine` → runtime `busybox:1.37-musl`, user 65534; an optional extra root CA as a build secret | static musl binary for CI or any Linux host; unprivileged at run time; builds behind a TLS-inspecting proxy |
+| Dockerfile: builder `rust:1.100-alpine` → runtime `busybox:1.37-musl`, user 65534; an optional extra root CA as a build secret | static musl binary for CI or any Linux host; unprivileged at run time; builds behind a TLS-inspecting proxy |
 | IDs: unix ms × 1024 + counter (time-ordered integers), taken after a run's start time | ids before the row is written; time order for trimming, and for bounding `since` queries by id |
 
 ## 15. Verified platform notes
@@ -892,7 +920,7 @@ aarch64, in containers under Colima). Dates are 2026-11-26 to 2026-11-28.
 ## 16. Verification
 
 - `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
-  `cargo test --workspace` on macOS and on Linux (a `rust:1.95-bookworm` container);
+  `cargo test --workspace` on macOS and on Linux (a `rust:1.100-bookworm` container);
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`; `node --check web/app.js`.
 - Each component has unit tests for its behaviour.
 - End-to-end test (temp data dir, real HTTP): an `every` trigger fires a rule; a probe fires only

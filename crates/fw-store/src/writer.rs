@@ -132,8 +132,8 @@ impl Deltas {
             if d > 0 {
                 counter.fetch_add(d as u64, Ordering::Relaxed);
             } else if d < 0 {
-                let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| {
-                    Some(c.saturating_sub(d.unsigned_abs()))
+                counter.update(Ordering::Relaxed, Ordering::Relaxed, |c| {
+                    c.saturating_sub(d.unsigned_abs())
                 });
             }
         }
