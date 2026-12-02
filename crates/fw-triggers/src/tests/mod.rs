@@ -242,6 +242,7 @@ pub(crate) fn trig(name: &str, wake: WakeSource) -> CompiledTrigger {
         once: false,
         missed: Missed::Once,
         tz: chrono_tz::UTC,
+        page_key_file: None,
     }
 }
 

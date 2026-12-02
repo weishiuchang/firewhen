@@ -199,6 +199,13 @@ impl Cx<'_, '_> {
         let value = self.program("value", s.value.as_ref());
         let probe = s.probe.as_ref().and_then(|p| self.action("probe", p, Use::Probe));
         let settle = self.positive("settle", s.settle.map(|d| d.0));
+        let page_key_file = s.page_key_file.as_deref().and_then(|p| {
+            if p.trim().is_empty() {
+                self.err("page_key_file", "empty path");
+                return None;
+            }
+            Some(self.config_path(p))
+        });
         Some(CompiledTrigger {
             name: name.to_string(),
             hash: hash.to_string(),
@@ -212,7 +219,14 @@ impl Cx<'_, '_> {
             missed: s.missed.unwrap_or_default(),
             tz,
             once: s.once.unwrap_or(false),
+            page_key_file,
         })
+    }
+
+    /// A path from the config file: relative ones are from the config directory.
+    fn config_path(&self, p: &str) -> PathBuf {
+        let path = Path::new(p);
+        if path.is_absolute() { path.to_path_buf() } else { self.env.root.join(path) }
     }
 
     /// 5 fields, or 6 with seconds first.
@@ -270,12 +284,7 @@ impl Cx<'_, '_> {
                 self.err("file", "empty path");
                 continue;
             }
-            let path = Path::new(p);
-            out.push(if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                self.env.root.join(path)
-            });
+            out.push(self.config_path(p));
         }
         out
     }

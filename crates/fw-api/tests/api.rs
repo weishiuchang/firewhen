@@ -217,10 +217,17 @@ async fn test_emit_and_mcp_calls() {
     assert_eq!(v, json!({"event_id": 99, "fired": true, "note": null}));
     call(&a.router, "POST", "/api/events/tick", r#"{"line": "sev1"}"#).await;
     call(&a.router, "POST", "/api/events/tick", "[1,2]").await;
+    call(&a.router, "POST", "/api/events/tick?wait=30s", "").await;
     let emitted = a.ctl.emitted.lock().unwrap().clone();
-    assert_eq!(emitted[0], ("tick".to_string(), json!({})));
+    assert_eq!(emitted[0], ("tick".to_string(), json!({}), None));
     assert_eq!(emitted[1].1, json!({"line": "sev1"}));
     assert_eq!(emitted[2].1, json!([1, 2]));
+    assert_eq!(emitted[3].2, Some(std::time::Duration::from_secs(30)));
+    for bad in ["6m", "0s", "soon"] {
+        let r = call(&a.router, "POST", &format!("/api/events/tick?wait={bad}"), "").await;
+        assert_eq!(r.status(), 400, "wait={bad}");
+    }
+    assert_eq!(a.ctl.emitted.lock().unwrap().len(), 4);
     assert_eq!(call(&a.router, "POST", "/api/events/tick", "nope").await.status(), 400);
     assert_eq!(call(&a.router, "POST", "/api/events/missing", "").await.status(), 404);
     assert_eq!(call(&a.router, "GET", "/api/events/tick", "").await.status(), 405);
@@ -418,20 +425,29 @@ async fn origin_check() {
     };
     assert_eq!(send(&a.router, post("http://127.0.0.1:7790")).await.status(), 200);
     assert_eq!(send(&a.router, post("http://localhost:7790")).await.status(), 200);
-    for bad in ["https://evil.com", "http://localhost:7791", "null", "http://localhost"] {
+    for bad in ["https://evil.com", "http://localhost:7791", "http://localhost"] {
         let r = send(&a.router, post(bad)).await;
         assert_eq!(r.status(), 403, "{bad}");
         assert!(json_of(r).await["error"].as_str().unwrap().contains("cross-origin"));
     }
-    let r = send(
-        &a.router,
-        req("DELETE", "/api/rules/notify")
-            .header("origin", "https://evil.com")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(r.status(), 403);
+    // `Origin: null` passes only for page emits (`page_emits`): elsewhere it is cross-origin.
+    for origin in ["https://evil.com", "null"] {
+        let r = send(
+            &a.router,
+            req("DELETE", "/api/rules/notify")
+                .header("origin", origin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(r.status(), 403, "{origin}");
+        assert!(json_of(r).await["error"].as_str().unwrap().contains("cross-origin"));
+    }
+    for (m, path) in [("PUT", "/api/rules/x"), ("POST", "/api/rules/notify/test"), ("POST", "/mcp")]
+    {
+        let r = send(&a.router, req(m, path).header("origin", "null").body(Body::empty()).unwrap());
+        assert_eq!(r.await.status(), 403, "{m} {path}");
+    }
     assert!(a.ctl.hash_of(Kind::Rule, "notify").is_some());
     // No Origin (CLI, MCP clients) passes; GET with a foreign Origin passes.
     assert_eq!(
@@ -532,4 +548,113 @@ async fn static_and_not_found() {
     assert!(json_of(r).await["error"].as_str().unwrap().contains("/api/nope"));
     assert_eq!(call(&a.router, "POST", "/index.html", "").await.status(), 404);
     assert_eq!(call(&a.router, "PATCH", "/api/list", "").await.status(), 405);
+}
+
+/// A page emit: `Origin: null` on `POST /api/events/<name>` with header `X-Firewhen-Key`.
+fn page_post(path: &str, key: Option<&str>) -> http::Request<Body> {
+    let mut b =
+        req("POST", path).header("origin", "null").header("content-type", "application/json");
+    if let Some(k) = key {
+        b = b.header("x-firewhen-key", k);
+    }
+    b.body(Body::from(r#"{"start": "17:00"}"#)).unwrap()
+}
+
+/// A key file only its owner can read, holding `key`.
+fn key_file(dir: &std::path::Path, key: &str, mode: u32) -> std::path::PathBuf {
+    let path = dir.join("page.key");
+    std::fs::write(&path, format!("{key}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    path
+}
+
+#[tokio::test]
+async fn page_emits() {
+    let key = "k3y-0123456789abcdef";
+    let dir = tempfile::tempdir().unwrap();
+    // With a token set: a page emit needs the trigger's key instead.
+    let a =
+        app_with(ApiOptions { port: PORT, allowed_hosts: vec![], token: Some("tok".into()) }, 8);
+    a.ctl.page_keys.lock().unwrap().insert("tick".into(), key_file(dir.path(), key, 0o600));
+
+    let r = send(&a.router, page_post("/api/events/tick?wait=10s", Some(key))).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["access-control-allow-origin"], "null");
+    assert_eq!(r.headers()["vary"], "Origin");
+    assert_eq!(json_of(r).await["fired"], true);
+    let emitted = a.ctl.emitted.lock().unwrap().clone();
+    assert_eq!(
+        emitted,
+        vec![("tick".into(), json!({"start": "17:00"}), Some(std::time::Duration::from_secs(10)))]
+    );
+
+    // One refusal for every reason, readable by the page; nothing emitted.
+    let refusals = [
+        ("/api/events/tick", Some("wrong-0123456789abcdef")),
+        ("/api/events/tick", None),
+        ("/api/events/notify", Some(key)),
+        ("/api/events/missing", Some(key)),
+    ];
+    for (path, k) in refusals {
+        let r = send(&a.router, page_post(path, k)).await;
+        assert_eq!(r.status(), 403, "{path} {k:?}");
+        assert_eq!(r.headers()["access-control-allow-origin"], "null");
+        assert_eq!(json_of(r).await["error"], "forbidden: page emit refused");
+    }
+    #[cfg(unix)]
+    {
+        key_file(dir.path(), key, 0o644);
+        let r = send(&a.router, page_post("/api/events/tick", Some(key))).await;
+        assert_eq!(r.status(), 403, "a key file others can read");
+        key_file(dir.path(), key, 0o600);
+    }
+    assert_eq!(a.ctl.emitted.lock().unwrap().len(), 1);
+    // A bad `wait` is a 400 the page can read.
+    let r = send(&a.router, page_post("/api/events/tick?wait=1h", Some(key))).await;
+    assert_eq!(r.status(), 400);
+    assert_eq!(r.headers()["access-control-allow-origin"], "null");
+
+    // The preflight: the same for any name; without `Origin: null`, 405.
+    for name in ["tick", "missing"] {
+        let r = send(
+            &a.router,
+            req("OPTIONS", &format!("/api/events/{name}"))
+                .header("origin", "null")
+                .header("access-control-request-method", "POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(r.status(), 204, "{name}");
+        assert_eq!(r.headers()["access-control-allow-origin"], "null");
+        assert_eq!(r.headers()["access-control-allow-methods"], "POST");
+        assert_eq!(r.headers()["access-control-allow-headers"], "content-type, x-firewhen-key");
+    }
+    let r = send(
+        &a.router,
+        req("OPTIONS", "/api/events/tick")
+            .header("authorization", "Bearer tok")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), 405);
+    // Other routes still need the token, whatever the Origin.
+    let r = send(
+        &a.router,
+        req("GET", "/api/list").header("origin", "null").body(Body::empty()).unwrap(),
+    );
+    assert_eq!(r.await.status(), 401);
+    // The Host check still comes first.
+    let r = page_post("/api/events/tick", Some(key));
+    let (mut parts, body) = r.into_parts();
+    parts.headers.insert("host", http::HeaderValue::from_static("evil.com:7790"));
+    let r = send(&a.router, http::Request::from_parts(parts, body)).await;
+    assert_eq!(r.status(), 403);
 }

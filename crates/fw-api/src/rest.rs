@@ -2,9 +2,10 @@
 
 use crate::error::{ApiError, blocking};
 use crate::guard::{self, COOKIE_NAME, Guard, ct_eq};
+use crate::page::{self, KEY_HEADER, PageRequest};
 use crate::{ApiOptions, Closed, SSE_KEEP_ALIVE, web};
 use axum::Json;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Extension, Path, Request, State};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, patch, post};
@@ -62,7 +63,7 @@ where
         )
         .route("/api/validate/{kind}", post(validate))
         .route("/api/rules/{name}/test", post(test_rule))
-        .route("/api/events/{trigger}", post(emit))
+        .route("/api/events/{trigger}", post(emit).options(preflight))
         .route("/api/events", get(events))
         .route("/api/runs", get(runs))
         .route("/api/runs/{id}", get(run))
@@ -311,10 +312,55 @@ async fn test_rule(State(s): State<AppState>, Path(name): Path<String>, body: By
     Ok(Json(report).into_response())
 }
 
-async fn emit(State(s): State<AppState>, Path(trigger): Path<String>, body: Bytes) -> ApiResult {
-    check_name(&trigger)?;
-    let payload = json_body(&body)?;
-    Ok(Json(s.ctl.emit(&trigger, payload).await?).into_response())
+/// `POST /api/events/{trigger}`; a page emit (SPEC.md §4.2.6) needs the trigger's key, and
+/// every reply to one, refusals included, carries the CORS headers.
+async fn emit(
+    State(s): State<AppState>,
+    Path(trigger): Path<String>,
+    page: Option<Extension<PageRequest>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let page = page.is_some();
+    let mut resp = emit_reply(&s, &trigger, page, &headers, &uri, &body)
+        .await
+        .unwrap_or_else(IntoResponse::into_response);
+    if page {
+        page::cors(resp.headers_mut());
+    }
+    resp
+}
+
+async fn emit_reply(
+    s: &AppState,
+    trigger: &str,
+    page: bool,
+    headers: &HeaderMap,
+    uri: &Uri,
+    body: &Bytes,
+) -> ApiResult {
+    check_name(trigger)?;
+    if page {
+        let file = s.ctl.page_key_file(trigger);
+        let given = headers.get(KEY_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+        let given = given.to_string();
+        if let Err(reason) = blocking(move || page::key_verdict(file.as_deref(), &given)).await? {
+            tracing::warn!(trigger, "page emit refused: {reason}");
+            return Err(page::refused());
+        }
+    }
+    let payload = json_body(body)?;
+    let wait = Params::from_uri(uri)?
+        .str("wait")
+        .map(|w| page::parse_wait(&w).map_err(ApiError::bad_request))
+        .transpose()?;
+    Ok(Json(s.ctl.emit(trigger, payload, wait).await?).into_response())
+}
+
+/// `OPTIONS /api/events/{trigger}`: a page's CORS preflight (SPEC.md §4.2.6).
+async fn preflight(page: Option<Extension<PageRequest>>, headers: HeaderMap) -> Response {
+    page::preflight(page.is_some(), &headers)
 }
 
 async fn call_mcp(

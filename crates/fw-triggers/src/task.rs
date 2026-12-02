@@ -144,7 +144,7 @@ struct Task {
 }
 
 fn outcome(event_id: Option<i64>, note: impl Into<String>) -> EmitResult {
-    EmitResult { fired: event_id.is_some(), event_id, note: Some(note.into()) }
+    EmitResult { fired: event_id.is_some(), event_id, note: Some(note.into()), runs: None }
 }
 
 fn json_mentions(v: &Value, word: &str) -> bool {

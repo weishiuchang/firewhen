@@ -6,6 +6,8 @@ use crate::history::{EventRecord, ProbeRecord, RunStatus, RunSummary, StepRecord
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -152,11 +154,26 @@ pub struct TestReport {
     pub run_id: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EmitResult {
     pub event_id: Option<i64>,
     pub fired: bool,
     pub note: Option<String>,
+    /// With `wait` and a fired event: the runs that ended within the wait, in end order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<EmitRun>>,
+}
+
+/// A run an emit waited for (SPEC.md §10.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmitRun {
+    pub id: i64,
+    pub rule: String,
+    pub status: RunStatus,
+    pub reason: Option<String>,
+    /// Stdout of the run's last step, as its live event carries it (cut to `LIVE_TEXT_MAX`).
+    pub out: String,
+    pub out_truncated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -230,12 +247,30 @@ pub const LIVE_TEXT_MAX: usize = 1024;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LiveEvent {
-    Fired { event: EventRecord },
-    Probe { probe: ProbeRecord },
-    RunStarted { run: RunSummary },
-    RunFinished { run: RunSummary },
-    Step { step: StepRecord },
-    ConfigReloaded { errors: usize },
+    Fired {
+        event: EventRecord,
+    },
+    Probe {
+        probe: ProbeRecord,
+    },
+    RunStarted {
+        run: RunSummary,
+    },
+    RunFinished {
+        run: RunSummary,
+    },
+    Step {
+        step: StepRecord,
+    },
+    ConfigReloaded {
+        errors: usize,
+    },
+    /// The engine has handled an event: the rules that got a run for it (started, queued or
+    /// refused), so each ends one run for it. Rules whose `if` was false are not listed.
+    Dispatched {
+        event_id: i64,
+        rules: Vec<String>,
+    },
 }
 
 impl LiveEvent {
@@ -310,6 +345,7 @@ impl LiveEvent {
             LiveEvent::RunFinished { .. } => "run_finished",
             LiveEvent::Step { .. } => "step",
             LiveEvent::ConfigReloaded { .. } => "config_reloaded",
+            LiveEvent::Dispatched { .. } => "dispatched",
         }
     }
 }
@@ -363,7 +399,17 @@ pub trait Control: Send + Sync + 'static {
         event: Option<Value>,
         execute: bool,
     ) -> Result<TestReport, ControlError>;
-    async fn emit(&self, trigger: &str, payload: Value) -> Result<EmitResult, ControlError>;
+    /// Wake a trigger by hand. With `wait`, answer once the runs its event started have ended
+    /// (or `wait` passed), listing them in `runs`.
+    async fn emit(
+        &self,
+        trigger: &str,
+        payload: Value,
+        wait: Option<Duration>,
+    ) -> Result<EmitResult, ControlError>;
+    /// The key file of a trigger that takes page emits (SPEC.md §4.2.6); `None` for a trigger
+    /// that doesn't, or doesn't exist.
+    fn page_key_file(&self, trigger: &str) -> Option<PathBuf>;
     async fn call_mcp(
         &self,
         server: &str,

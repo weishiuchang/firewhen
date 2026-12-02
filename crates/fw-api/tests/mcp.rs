@@ -184,11 +184,16 @@ async fn tool_calls() {
 
     let r = c.call("emit", json!({"trigger": "tick"})).await;
     assert_eq!(payload(&r)["event_id"], 99);
-    c.call("emit", json!({"trigger": "tick", "payload": {"line": "x"}})).await;
+    c.call("emit", json!({"trigger": "tick", "payload": {"line": "x"}, "wait": "2s"})).await;
+    let r = c.call("emit", json!({"trigger": "tick", "wait": "9m"})).await;
+    assert_eq!(r["isError"], true, "{r}");
     let emitted = a.ctl.emitted.lock().unwrap().clone();
     assert_eq!(
         emitted,
-        vec![("tick".to_string(), json!({})), ("tick".to_string(), json!({"line": "x"}))]
+        vec![
+            ("tick".to_string(), json!({}), None),
+            ("tick".to_string(), json!({"line": "x"}), Some(std::time::Duration::from_secs(2))),
+        ]
     );
 
     // runs: list (array result), detail, stats, missing.

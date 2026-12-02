@@ -144,7 +144,8 @@ impl Engine {
         })
     }
 
-    /// Handle one event (what `spawn` does per event). Returns once runs are started or queued.
+    /// Handle one event (what `spawn` does per event). Returns once runs are started or queued,
+    /// after the live `dispatched` event naming the rules that got a run.
     pub async fn dispatch(self: &Arc<Self>, event: Event) {
         if self.closed.load(Ordering::Acquire) || self.paused.load(Ordering::Acquire) {
             return;
@@ -152,6 +153,7 @@ impl Engine {
         self.fired.fetch_add(1, Ordering::Relaxed);
         let set = self.current();
         let Some(listeners) = set.by_trigger.get(&event.trigger) else {
+            self.send_live(|| LiveEvent::Dispatched { event_id: event.id, rules: Vec::new() });
             return;
         };
         let queued_ms = now_ms();
@@ -161,6 +163,7 @@ impl Engine {
         let event_ctx = vars.event.then(|| event.to_ctx());
         let state_ctx = vars.state.then(|| self.state.ctx());
         let given = Given { event: event_ctx.as_ref(), state: state_ctx.as_deref(), steps: None };
+        let mut got_run: Vec<&str> = Vec::with_capacity(listeners.rules.len());
         for rule in &listeners.rules {
             if let Some(gate) = &rule.gate {
                 match ctx::with(rule.tz, given, |c| gate.eval_bool(c)) {
@@ -168,12 +171,18 @@ impl Engine {
                     Ok(false) => continue,
                     Err(e) => {
                         self.reject(rule, &event, queued_ms, RunStatus::Failed, format!("if: {e}"));
+                        got_run.push(&rule.name);
                         continue;
                     }
                 }
             }
             self.admit(rule, &event, queued_ms);
+            got_run.push(&rule.name);
         }
+        self.send_live(|| LiveEvent::Dispatched {
+            event_id: event.id,
+            rules: got_run.iter().map(|r| r.to_string()).collect(),
+        });
     }
 
     /// Dry run (`execute = false`: evaluate gates and render actions, run nothing) or a real run

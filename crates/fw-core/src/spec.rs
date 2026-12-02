@@ -163,6 +163,8 @@ pub struct TriggerSpec {
     pub restart: Option<Dur>,
     /// Fire once, then turn off (`enabled: false` is written to the file) (SPEC.md §4.2.4).
     pub once: Option<bool>,
+    /// Let pages opened from a file emit this trigger with the key in this file (SPEC.md §4.2.6).
+    pub page_key_file: Option<String>,
 }
 
 impl TriggerSpec {

@@ -5,6 +5,7 @@
 mod error;
 mod guard;
 mod mcp;
+mod page;
 mod rest;
 mod web;
 

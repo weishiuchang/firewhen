@@ -41,7 +41,13 @@ enum Command {
     /// Check the configuration files (works without the service)
     Validate,
     /// Fire a trigger, optionally with JSON data
-    Emit { trigger: String, json: Option<String> },
+    Emit {
+        trigger: String,
+        json: Option<String>,
+        /// Answer once the event's runs have ended (at most 5m), with their results
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
+    },
     /// Call a tool on an MCP server from the settings, with JSON arguments
     Call { server: String, tool: String, json: Option<String> },
     /// Dry-run a rule, optionally with a JSON event; --execute runs it for real
@@ -162,9 +168,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             print(&Client::from_env()?.get(&["api", "status"]).await?)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Emit { trigger, json } => {
+        Command::Emit { trigger, json, wait } => {
             let body = parse_json("the payload", json.as_deref())?.unwrap_or_else(|| json!({}));
-            print(&Client::from_env()?.post(&["api", "events", trigger], Some(&body)).await?)?;
+            let query: Vec<(&str, &str)> = wait.iter().map(|w| ("wait", w.as_str())).collect();
+            let segments = ["api", "events", trigger.as_str()];
+            print(&Client::from_env()?.post_query(&segments, &query, Some(&body)).await?)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Call { server, tool, json } => {

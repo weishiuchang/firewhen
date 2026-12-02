@@ -997,3 +997,69 @@ async fn failed_runs_emit_the_failures_trigger() {
     assert_eq!(len(&fw.get_ok("/api/runs?rule=alert").await), 1);
     fw.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn page_emits_and_wait() {
+    let fw = start(&[
+        ("triggers/button.yaml", "page_key_file: ../button.key\n"),
+        ("rules/press.yaml", "on: button\ndo:\n  - exec: [echo, early]\n  - exec: [cat]\n"),
+        ("triggers/lonely.yaml", "description: no rule listens\n"),
+        ("triggers/gated.yaml", "description: its rule's if is false\n"),
+        ("rules/never.yaml", "on: gated\nif: \"false\"\ndo: [{exec: [\"true\"]}]\n"),
+        ("triggers/slow.yaml", "description: a run longer than the wait\n"),
+        ("rules/slowly.yaml", "on: slow\ndo: [{exec: [sleep, \"2\"]}]\n"),
+    ])
+    .await;
+    let key = "page-key-0123456789abcdef";
+    let key_path = fw.dir.path().join("button.key");
+    std::fs::write(&key_path, format!("{key}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let page_emit = |key: &str| {
+        fw.http
+            .post(fw.url("/api/events/button?wait=10s"))
+            .header("origin", "null")
+            .header("x-firewhen-key", key)
+            .json(&json!({"start": "17:00"}))
+            .send()
+    };
+
+    // A page emit fires, waits for the run and returns its last step's output.
+    let r = page_emit(key).await.unwrap();
+    assert_eq!(r.headers()["access-control-allow-origin"], "null");
+    let (status, v) = Fw::json_of(r).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["fired"], true, "{v}");
+    let runs = v["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{v}");
+    assert_eq!((runs[0]["rule"].as_str(), runs[0]["status"].as_str()), (Some("press"), Some("ok")));
+    let stdin: Value = serde_json::from_str(runs[0]["out"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (&stdin["data"], stdin["kind"].as_str()),
+        (&json!({"start": "17:00"}), Some("manual"))
+    );
+    assert_eq!(stdin["id"], v["event_id"]);
+
+    // A wrong key: refused, nothing fired.
+    let (status, v) = Fw::json_of(page_emit("wrong-0123456789abcdef").await.unwrap()).await;
+    assert_eq!((status, v["error"].as_str()), (403, Some("forbidden: page emit refused")));
+    // (History is written asynchronously: the first run's record may still be on its way.)
+    let runs = fw.wait_for("/api/runs?rule=press", "the first run", |v| v[0].is_object()).await;
+    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+
+    // `wait` with no listening rule, or a false `if`: no runs, at once.
+    for trigger in ["lonely", "gated"] {
+        let started = Instant::now();
+        let (status, v) = fw.post(&format!("/api/events/{trigger}?wait=5s"), json!({})).await;
+        assert_eq!((status, &v["runs"]), (200, &json!([])), "{trigger}: {v}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{trigger} waited");
+    }
+    // A run longer than the wait: the reply says so.
+    let (_, v) = fw.post("/api/events/slow?wait=300ms", json!({})).await;
+    assert_eq!(v["runs"], json!([]), "{v}");
+    assert!(v["note"].as_str().unwrap().contains("1 run(s) still going"), "{v}");
+    fw.stop().await;
+}

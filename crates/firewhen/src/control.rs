@@ -6,7 +6,7 @@ use crate::service::{Core, watch_mode};
 use async_trait::async_trait;
 use fw_core::action::{ActionResult, McpSpec, ResolvedAction, Runner};
 use fw_core::control::{
-    Control, ControlError, DaemonStatus, EmitResult, Kind, Listing, LiveEvent, ObjectFile,
+    Control, ControlError, DaemonStatus, EmitResult, EmitRun, Kind, Listing, LiveEvent, ObjectFile,
     PutOutcome, SettingsPatch, Template, TestReport,
 };
 use fw_core::event::{Event, WakeKind};
@@ -14,8 +14,12 @@ use fw_core::history::{HistoryQuery, StoreError, StoreStatus};
 use fw_core::state::StateStore;
 use fw_core::util::{new_id, now_ms};
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::sync::broadcast::{self, error::RecvError};
 
 /// Run blocking config IO off the async workers.
 async fn blocking<T: Send + 'static>(
@@ -176,15 +180,37 @@ impl Control for Core {
         self.engine.test(rule, event, execute).await
     }
 
-    async fn emit(&self, trigger: &str, payload: Value) -> Result<EmitResult, ControlError> {
+    async fn emit(
+        &self,
+        trigger: &str,
+        payload: Value,
+        wait: Option<Duration>,
+    ) -> Result<EmitResult, ControlError> {
         if self.engine.paused() {
             return Ok(EmitResult {
-                event_id: None,
-                fired: false,
                 note: Some("not fired: firewhen is paused".into()),
+                ..Default::default()
             });
         }
-        self.triggers.emit(trigger, payload).await
+        let Some(wait) = wait else { return self.triggers.emit(trigger, payload).await };
+        // Subscribed before the emit: the event's runs can end before the emit returns.
+        let live = self.live.subscribe();
+        let mut res = self.triggers.emit(trigger, payload).await?;
+        if let (true, Some(event_id)) = (res.fired, res.event_id) {
+            let (runs, stopped) = wait_for_runs(live, event_id, wait).await;
+            res.runs = Some(runs);
+            if let Some(stopped) = stopped {
+                res.note = Some(match res.note.take() {
+                    Some(note) => format!("{note}; {stopped}"),
+                    None => stopped,
+                });
+            }
+        }
+        Ok(res)
+    }
+
+    fn page_key_file(&self, trigger: &str) -> Option<PathBuf> {
+        self.triggers.page_key_file(trigger)
     }
 
     async fn call_mcp(
@@ -216,6 +242,65 @@ impl Control for Core {
 
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<LiveEvent> {
         self.live.subscribe()
+    }
+}
+
+/// Follow live events until every run event `event_id` got has ended, or `wait` passes: the
+/// engine's `dispatched` says how many runs that is (SPEC.md §10.2). Returns the ended runs in
+/// end order, and why the wait stopped early, if it did.
+async fn wait_for_runs(
+    mut live: broadcast::Receiver<LiveEvent>,
+    event_id: i64,
+    wait: Duration,
+) -> (Vec<EmitRun>, Option<String>) {
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut expected: Option<usize> = None;
+    let mut ours = HashSet::new();
+    let mut last_out: HashMap<i64, (String, bool)> = HashMap::new();
+    let mut ended = Vec::new();
+    loop {
+        if expected.is_some_and(|n| ended.len() >= n) {
+            return (ended, None);
+        }
+        let event = match tokio::time::timeout_at(deadline, live.recv()).await {
+            Ok(Ok(event)) => event,
+            Err(_) => {
+                let left = expected.map_or("its runs".to_string(), |n| {
+                    format!("{} run(s)", n.saturating_sub(ended.len()))
+                });
+                let stopped = format!("stopped waiting after {wait:?}: {left} still going");
+                return (ended, Some(stopped));
+            }
+            Ok(Err(RecvError::Lagged(_))) => {
+                return (ended, Some("stopped waiting: missed live updates".into()));
+            }
+            Ok(Err(RecvError::Closed)) => {
+                return (ended, Some("stopped waiting: firewhen is stopping".into()));
+            }
+        };
+        match event {
+            LiveEvent::Dispatched { event_id: id, rules } if id == event_id => {
+                expected = Some(rules.len());
+            }
+            LiveEvent::RunStarted { run } if run.event_id == event_id => {
+                ours.insert(run.id);
+            }
+            LiveEvent::Step { step } if !step.skipped && ours.contains(&step.run_id) => {
+                last_out.insert(step.run_id, (step.out, step.out_truncated));
+            }
+            LiveEvent::RunFinished { run } if run.event_id == event_id => {
+                let (out, out_truncated) = last_out.remove(&run.id).unwrap_or_default();
+                ended.push(EmitRun {
+                    id: run.id,
+                    rule: run.rule,
+                    status: run.status,
+                    reason: run.reason,
+                    out,
+                    out_truncated,
+                });
+            }
+            _ => {}
+        }
     }
 }
 

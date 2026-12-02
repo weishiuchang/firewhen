@@ -2,6 +2,7 @@
 
 use crate::ApiOptions;
 use crate::error::ApiError;
+use crate::page::{PageRequest, is_page_request};
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -77,13 +78,16 @@ impl Guard {
 
 /// Middleware for every route: Host (403), then Origin (403), then token (401). Every response
 /// gets `X-Content-Type-Options: nosniff`, so a browser never runs one as another type.
+///
+/// A page emit (`Origin: null` on `POST`/`OPTIONS /api/events/<name>`, SPEC.md §4.2.6) skips the
+/// Origin and token checks and is marked [`PageRequest`]: the emit handler requires its key.
 pub(crate) async fn guard(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Response {
     let mut resp = check(&g, req, next).await;
     resp.headers_mut().insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     resp
 }
 
-async fn check(g: &Guard, req: Request, next: Next) -> Response {
+async fn check(g: &Guard, mut req: Request, next: Next) -> Response {
     let authority = req
         .headers()
         .get(HOST)
@@ -96,6 +100,10 @@ async fn check(g: &Guard, req: Request, next: Next) -> Response {
              port, or add the host to allowed_hosts)",
         )
         .into_response();
+    }
+    if is_page_request(&req) {
+        req.extensions_mut().insert(PageRequest);
+        return next.run(req).await;
     }
     if req.method() != Method::GET
         && req.method() != Method::HEAD

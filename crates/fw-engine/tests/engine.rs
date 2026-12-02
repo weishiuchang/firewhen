@@ -819,14 +819,34 @@ async fn live_events_follow_a_run() {
     let mut h = harness(vec![rule("r", &["t"], vec![exec("1", &["ok"])])]);
     h.fire("t", json!({})).await;
     let mut kinds = Vec::new();
+    let mut dispatched = None;
     while kinds.last() != Some(&"run_finished") {
         let ev = tokio::time::timeout(Duration::from_secs(5), h.rx.recv()).await.unwrap().unwrap();
-        if let LiveEvent::RunStarted { run } = &ev {
-            assert_eq!(run.status, RunStatus::Running);
+        match &ev {
+            LiveEvent::RunStarted { run } => assert_eq!(run.status, RunStatus::Running),
+            LiveEvent::Dispatched { rules, .. } => dispatched = Some(rules.clone()),
+            _ => {}
         }
         kinds.push(ev.type_name());
     }
+    // `dispatched` follows the start; the run's own events may come before or after it.
+    kinds.retain(|k| *k != "dispatched");
     assert_eq!(kinds, ["run_started", "step", "run_finished"]);
+    assert_eq!(dispatched, Some(vec!["r".to_string()]));
+}
+
+#[tokio::test]
+async fn dispatched_lists_only_rules_that_got_a_run() {
+    use fw_core::control::LiveEvent;
+    let mut gated = rule("gated", &["t"], vec![exec("1", &["ok"])]);
+    gated.gate = gate("false");
+    let mut h = harness(vec![gated]);
+    for trigger in ["t", "nobody-listens"] {
+        h.fire(trigger, json!({})).await;
+        let ev = tokio::time::timeout(Duration::from_secs(5), h.rx.recv()).await.unwrap().unwrap();
+        let LiveEvent::Dispatched { rules, .. } = ev else { panic!("{trigger}: {ev:?}") };
+        assert!(rules.is_empty(), "{trigger}: {rules:?}");
+    }
 }
 
 #[tokio::test]

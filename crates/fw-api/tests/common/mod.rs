@@ -26,7 +26,9 @@ pub const HOST: &str = "127.0.0.1:7790";
 pub struct FakeControl {
     pub tx: broadcast::Sender<LiveEvent>,
     pub files: Mutex<HashMap<(Kind, String), String>>,
-    pub emitted: Mutex<Vec<(String, Value)>>,
+    pub emitted: Mutex<Vec<(String, Value, Option<Duration>)>>,
+    /// Triggers that take page emits, and their key files.
+    pub page_keys: Mutex<HashMap<String, std::path::PathBuf>>,
     pub tested: Mutex<Vec<(String, Option<Value>, bool)>>,
     pub web: std::sync::atomic::AtomicBool,
 }
@@ -43,6 +45,7 @@ impl FakeControl {
             tx: broadcast::channel(capacity).0,
             files: Mutex::new(files),
             emitted: Mutex::default(),
+            page_keys: Mutex::default(),
             tested: Mutex::default(),
             web: true.into(),
         }
@@ -204,12 +207,21 @@ impl Control for FakeControl {
         })
     }
 
-    async fn emit(&self, trigger: &str, payload: Value) -> Result<EmitResult, ControlError> {
+    async fn emit(
+        &self,
+        trigger: &str,
+        payload: Value,
+        wait: Option<Duration>,
+    ) -> Result<EmitResult, ControlError> {
         if trigger == "missing" {
             return Err(ControlError::NotFound(format!("trigger {trigger}")));
         }
-        self.emitted.lock().unwrap().push((trigger.into(), payload));
-        Ok(EmitResult { event_id: Some(99), fired: true, note: None })
+        self.emitted.lock().unwrap().push((trigger.into(), payload, wait));
+        Ok(EmitResult { event_id: Some(99), fired: true, ..Default::default() })
+    }
+
+    fn page_key_file(&self, trigger: &str) -> Option<std::path::PathBuf> {
+        self.page_keys.lock().unwrap().get(trigger).cloned()
     }
 
     async fn call_mcp(

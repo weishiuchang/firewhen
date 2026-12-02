@@ -27,6 +27,7 @@ use fw_core::state::StateStore;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -256,18 +257,16 @@ impl TriggerHost {
                 .ok_or_else(|| ControlError::NotFound(format!("trigger `{name}`")))?;
             if entry.cell.lock().spent {
                 return Ok(EmitResult {
-                    event_id: None,
-                    fired: false,
                     note: Some("not fired: it fired once already (once: true)".into()),
+                    ..Default::default()
                 });
             }
             match &entry.run {
                 Some(r) => r.cmds.clone(),
                 None => {
                     return Ok(EmitResult {
-                        event_id: None,
-                        fired: false,
                         note: Some("not fired: the trigger is disabled".into()),
+                        ..Default::default()
                     });
                 }
             }
@@ -277,6 +276,11 @@ impl TriggerHost {
         let (reply, answer) = oneshot::channel();
         cmds.send(Cmd::Emit { payload, kind, depth, reply }).await.map_err(|_| stopped())?;
         answer.await.map_err(|_| stopped())
+    }
+
+    /// The key file of trigger `name`, if it takes page emits (SPEC.md §4.2.6).
+    pub fn page_key_file(&self, name: &str) -> Option<PathBuf> {
+        self.entries.lock().get(name).and_then(|e| e.trig.page_key_file.clone())
     }
 
     pub fn status(&self) -> Vec<TriggerStatus> {

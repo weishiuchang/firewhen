@@ -45,16 +45,29 @@ impl Client {
 
     /// `GET`, the JSON response.
     pub async fn get(&self, segments: &[&str]) -> Result<Value> {
-        self.send(Method::GET, segments, None).await
+        self.send(Method::GET, self.url(segments), None).await
     }
 
     /// `POST` with an optional JSON body, the JSON response.
     pub async fn post(&self, segments: &[&str], body: Option<&Value>) -> Result<Value> {
-        self.send(Method::POST, segments, body).await
+        self.send(Method::POST, self.url(segments), body).await
     }
 
-    async fn send(&self, method: Method, segments: &[&str], body: Option<&Value>) -> Result<Value> {
-        let url = self.url(segments);
+    /// `POST` with query parameters and an optional JSON body, the JSON response.
+    pub async fn post_query(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<Value> {
+        let mut url = self.url(segments);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        self.send(Method::POST, url, body).await
+    }
+
+    async fn send(&self, method: Method, url: Url, body: Option<&Value>) -> Result<Value> {
         let mut req = self.http.request(method, url.clone());
         if let Some(t) = &self.token {
             req = req.bearer_auth(t);

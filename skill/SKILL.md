@@ -44,7 +44,7 @@ its tools. Harnesses may prefix the names (`firewhen_list`, `mcp__firewhen__list
 | `put` | `kind`, `name`, `yaml`, `if_match?` | `{info, created, warnings}`; invalid YAML returns `errors` and changes nothing |
 | `delete` | `kind`, `name`, `if_match?` | `{deleted: true}` |
 | `test` | `rule`, `event?` (`{trigger?, value?, prev?, data?}`), `execute?` | dry run report; `execute: true` really runs it |
-| `emit` | `trigger`, `payload?` | `{event_id, fired, note}` |
+| `emit` | `trigger`, `payload?`, `wait?` (`30s`, max `5m`: answer after the runs, with `runs`) | `{event_id, fired, note, runs?}` |
 | `runs` | `id?`, `rule?`, `status?`, `since_ms?`, `limit?`, `stats?` | one run's detail, recent runs, or per-rule stats |
 | `settings` | `paused?`, `web?`, `history_max_bytes?`, `failures?` | the status (`paused`, `web`, `failures`, `fired`, history size and cap); with arguments, changes them first |
 

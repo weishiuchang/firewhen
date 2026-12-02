@@ -174,7 +174,7 @@ impl Core {
         }
         if self.engine.paused() {
             let note = Some("not fired: firewhen is paused".into());
-            return done(Ok(fw_core::control::EmitResult { event_id: None, fired: false, note }));
+            return done(Ok(fw_core::control::EmitResult { note, ..Default::default() }));
         }
         let r = self.triggers.emit_as(&spec.trigger, spec.data.clone(), WakeKind::Rule, spec.depth);
         done(r.await.map_err(|e| e.to_string()))

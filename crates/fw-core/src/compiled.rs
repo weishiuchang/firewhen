@@ -75,6 +75,8 @@ pub struct CompiledTrigger {
     pub tz: chrono_tz::Tz,
     /// Fire once, then turn off (SPEC.md §4.2.4).
     pub once: bool,
+    /// The page key file, resolved against the config directory (SPEC.md §4.2.6).
+    pub page_key_file: Option<PathBuf>,
 }
 
 impl CompiledTrigger {

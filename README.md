@@ -431,6 +431,38 @@ watcher covers them: each line the watcher prints is a wake, and a line of JSON 
   narrow it with the match rule and the trigger's `if:`, or have a script print one line per
   message.
 
+### Buttons on a page opened from a file
+
+A web page opened from a file, such as a morning summary one of your rules writes, can't run
+commands, but it can ask firewhen to fire a trigger. Give the trigger a key file:
+
+```yaml
+# config/triggers/phone-alarm.yaml: fired by buttons on the morning page
+page_key_file: ../phone-alarm.key
+```
+
+Have the rule that writes the page also write a fresh key, both into that file (readable only by
+you: `chmod 600`) and into the page. A button then sends:
+
+```js
+fetch("http://127.0.0.1:7790/api/events/phone-alarm?wait=30s", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "X-Firewhen-Key": KEY },
+  body: JSON.stringify({ start: "17:00", on: true }),
+}).then((r) => r.json()); // {fired, runs: [{rule, status, out, …}]}
+```
+
+The JSON body becomes `event.data`. With `?wait=` (up to 5 minutes), the answer comes once the
+trigger's rules have run, with each run's status and the output of its last step, so the button
+can show whether it worked.
+
+- Websites you visit can't fire the trigger: they can't read the key from your disk. Don't share
+  a page that holds a key; rotate the key with the page.
+- The key file must hold at least 16 characters and be readable only by you; otherwise every
+  request for that trigger is refused. Every refusal reads `forbidden: page emit refused`;
+  firewhen's log says why.
+- Firing that one trigger is all such a page can do: the rest of the API still refuses it.
+
 ## Command line
 
 The `firewhen` program is also a client for the running service:
@@ -439,7 +471,7 @@ The `firewhen` program is also a client for the running service:
 |---|---|
 | `firewhen status` | show the service's status |
 | `firewhen validate` | check the configuration |
-| `firewhen emit <trigger> [json]` | fire a trigger, optionally with data |
+| `firewhen emit <trigger> [json] [--wait 30s]` | fire a trigger, optionally with data; `--wait` prints the runs' results once they end |
 | `firewhen test <rule> [json]` | dry-run a rule, optionally with an event; `--execute` runs it for real |
 | `firewhen call <server> <tool> [json]` | call a tool on an MCP server from your settings |
 | `firewhen vacuum` | shrink the history file; only while the service is stopped |

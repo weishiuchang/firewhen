@@ -142,6 +142,9 @@ struct EmitArgs {
     trigger: String,
     /// JSON that becomes the wake's `data` (default `{}`).
     payload: Option<Value>,
+    /// A duration (`30s`, at most `5m`): answer once the event's runs have ended, with each
+    /// run's status and last step's output in `runs`.
+    wait: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -307,7 +310,11 @@ impl McpServer {
                        changes. `fired` says whether it fired; `note` explains why not."
     )]
     async fn tool_emit(&self, Parameters(a): Parameters<EmitArgs>) -> CallToolResult {
-        result(self.ctl.emit(&a.trigger, a.payload.unwrap_or_else(|| json!({}))).await)
+        let wait = match a.wait.as_deref().map(crate::page::parse_wait).transpose() {
+            Ok(wait) => wait,
+            Err(e) => return control_err(ControlError::BadRequest(e)),
+        };
+        result(self.ctl.emit(&a.trigger, a.payload.unwrap_or_else(|| json!({})), wait).await)
     }
 
     #[tool(

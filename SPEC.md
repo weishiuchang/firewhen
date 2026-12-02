@@ -262,6 +262,7 @@ At most one wake source. With none, the trigger is **event-only** (fired by emit
 | `restart: 1s` | stream: base delay before restarting an exited command; doubles up to 5 m; resets after 60 s of uptime |
 | `enabled: false` | stop the trigger without deleting it |
 | `once: true` | fire once, then turn off (§4.2.4) |
+| `page_key_file: ../page.key` | let web pages opened from a file emit this trigger, with the key held in this file (§4.2.6) |
 | `description` | free text |
 
 Any trigger can also be woken manually by **emit**; the emitted JSON becomes `wake.data`.
@@ -362,6 +363,34 @@ A trigger with `once: true` fires once, then turns itself off:
   change: a wake with that path (not what is below it). (notify's poll watcher would keep
   scanning it, with a warning and an error on every scan.)
 - Events within 100 ms of the first one become one wake.
+
+#### 4.2.6 Pages
+
+A web page opened from a file (`file://`), such as a summary a rule wrote, can't run commands,
+but it can send requests. A trigger with `page_key_file` takes emits from such pages, so a
+button on the page can start a rule.
+
+- Browsers send a file page's requests with `Origin: null`, as they do for sandboxed frames on
+  any website, so the Origin check (§11) refuses them. The exception is a
+  `POST /api/events/<name>` carrying the header `X-Firewhen-Key` equal to the trigger's key file
+  (surrounding whitespace ignored), and its CORS preflight (`OPTIONS`). Websites can't read the
+  user's files, so they can't send the key.
+- The key file is read at each request, so a rule can rotate it (write a fresh key, and the page
+  that holds it, each morning). It counts only as a regular file of at least 16 bytes that only
+  its owner can read or write (no group or other permission bits, on Unix); otherwise every page
+  emit of the trigger is refused. A relative path is from the config directory.
+- Every refusal is the same 403 (`forbidden: page emit refused`), whatever the reason: no such
+  trigger, no `page_key_file`, a missing, short or shared key file, or a wrong key. A page can't
+  probe for trigger names; the log names the reason.
+- A page emit is an ordinary emit (kind `manual`, the JSON body as `wake.data`). It needs no
+  token (§11): the key stands in for it, for that trigger only. Every other request with
+  `Origin: null` is still refused.
+- Replies to page requests, refusals included, carry `Access-Control-Allow-Origin: null` and
+  `Vary: Origin`, so the page can read them. The preflight answers 204, allowing `POST` and the
+  headers `Content-Type` and `X-Firewhen-Key` (plus `Access-Control-Allow-Private-Network: true`
+  when the browser asks for it); it is the same for every trigger name.
+- With `?wait=<duration>` (§10.1), the reply comes once the event's runs end, with each run's
+  status and its last step's output, so a button can show whether its action worked.
 
 ### 4.3 Rules (`rules/<name>.yaml`)
 
@@ -644,7 +673,8 @@ Times are unix milliseconds (`*_ms`). Errors are JSON `{"error", "errors"?, "cur
 | `PATCH /api/settings` | `{history_max_bytes?, paused?, web?, failures?}` (size string or bytes; bools; a trigger name, or null to remove) | DaemonStatus after the reload; 422 invalid |
 | `POST /api/validate/{trigger,rule}` | YAML text | `{ok, errors, warnings}` |
 | `POST /api/rules/{name}/test` | `{event?, execute?}` | TestReport |
-| `POST /api/events/{trigger}` | any JSON (empty body = `{}`) | EmitResult |
+| `POST /api/events/{trigger}` | any JSON (empty body = `{}`); optional query `wait` (a duration, at most 5 m) | EmitResult; with `wait`, once the runs the event started have ended, or `wait` has passed. Page emits (`Origin: null`, §4.2.6) need `X-Firewhen-Key` |
+| `OPTIONS /api/events/{trigger}` | a page's CORS preflight (`Origin: null`) | 204 with the headers of §4.2.6; without `Origin: null`, 405 |
 | `GET /api/runs` | `rule, status, since, until, before, limit` (50; max 500) | [RunSummary] |
 | `GET /api/runs/{id}` | | RunDetail |
 | `GET /api/events` | `trigger, since, limit` | [EventRecord] |
@@ -667,7 +697,8 @@ Times are unix milliseconds (`*_ms`). Errors are JSON `{"error", "errors"?, "cur
 | Listing | triggers [ObjectInfo], rules [ObjectInfo], trigger_status [TriggerStatus], rule_status [RuleStatus] |
 | PutOutcome | info, created, warnings |
 | TestReport | rule, event, gate `{expr, result, error}`, steps [`{id, skipped, gate, action, error, result}`], executed, run_id |
-| EmitResult | event_id, fired, note |
+| EmitResult | event_id, fired, note, runs? (only with `wait` and a fired event: [EmitRun] for the runs that ended within `wait`, in the order they ended; `note` says how many were still going) |
+| EmitRun | id, rule, status, reason, out (stdout of the last step the run ran, cut to its first 1 KiB as in live events), out_truncated |
 | DaemonStatus | version, build (hash of the running executable, read at start; absent if unreadable), started_ms, config_dir, data_dir, listen, file_watch, rss_bytes, cpu_ms, config_errors, store (StoreStatus), mcp_servers [`{name, url, connected (a session is open now), error}`], paused, web, failures (the trigger name, or null), fired (events fired since start) |
 | StoreStatus | path, db_bytes, used_bytes, max_bytes, dropped_records, runs, events, probes, oldest_ms, last_trim_ms |
 | RunSummary | id, rule, rule_hash, trigger, event_id, queued_ms, started_ms, ended_ms, status, reason, duration_ms, queue_ms |
@@ -677,7 +708,7 @@ Times are unix milliseconds (`*_ms`). Errors are JSON `{"error", "errors"?, "cur
 | ProbeRecord | trigger, at_ms, duration_ms, ok, value, changed, error, output |
 | Stats | kind (`rule`/`trigger`), key, count, failures, p50_ms, p95_ms, max_ms, mean_ms, mean_queue_ms |
 | SampleRecord | at_ms, cpu_user_ms, cpu_sys_ms, rss_bytes, db_bytes, open_fds |
-| LiveEvent | `type` plus one field: `fired {event}`, `probe {probe}`, `run_started {run}`, `run_finished {run}`, `step {step}`, `config_reloaded {errors}`. Live events are notifications: a `step`'s out/err are cut to 1 KiB (with `out_truncated`/`err_truncated` set), a `probe` has no `output`, and `fired` data over 1 KiB becomes `{truncated: true, bytes, head}`; the full records come from `/api/runs/{id}`, `/api/probes` and `/api/events` |
+| LiveEvent | `type` plus one field: `fired {event}`, `probe {probe}`, `run_started {run}`, `run_finished {run}`, `step {step}`, `config_reloaded {errors}`, `dispatched {event_id, rules}` (once the engine has handled an event: the rules that got a run for it, started, queued or refused; rules whose `if` was false are not listed, so each listed rule ends one run for the event). Live events are notifications: a `step`'s out/err are cut to 1 KiB (with `out_truncated`/`err_truncated` set), a `probe` has no `output`, and `fired` data over 1 KiB becomes `{truncated: true, bytes, head}`; the full records come from `/api/runs/{id}`, `/api/probes` and `/api/events` |
 
 ### 10.3 MCP server
 
@@ -694,7 +725,7 @@ and mentions `settings` `web: true` only if the user asks to see the page) and n
 | `put` | `kind`, `name`, `yaml`, `if_match?` | PutOutcome |
 | `delete` | `kind`, `name`, `if_match?` | `{deleted: true}` |
 | `test` | `rule`, `event?` (`{trigger?, value?, prev?, data?}` with at least one of trigger, value, data; any other JSON becomes `data`; other fields beside those are refused), `execute?` | TestReport |
-| `emit` | `trigger`, `payload?` | EmitResult |
+| `emit` | `trigger`, `payload?`, `wait?` (a duration, as REST's `wait`) | EmitResult |
 | `runs` | `id?`, `rule?`, `status?`, `since_ms?`, `limit?`, `stats?` | RunDetail, [RunSummary] or [Stats] |
 | `settings` | `paused?`, `web?`, `history_max_bytes?`, `failures?` (`""` removes it) | DaemonStatus; with no arguments it changes nothing (the status) |
 
@@ -743,7 +774,7 @@ polls).
 
 ### 10.5 CLI
 
-`firewhen serve | validate | emit <trigger> [json] | call <server> <tool> [json] |
+`firewhen serve | validate | emit <trigger> [json] [--wait <duration>] | call <server> <tool> [json] |
 test <rule> [json] [--execute] | status | vacuum`, with global `--data` (env `FIREWHEN_DATA`;
 default as in §2) and `--config` (env `FIREWHEN_CONFIG`; default `<data>/config`); `serve` takes
 `--listen`. Client
@@ -758,8 +789,11 @@ commands use `FIREWHEN_URL` (default `http://127.0.0.1:7790`) and `FIREWHEN_TOKE
   in `allowed_hosts`; else 403. Stops DNS rebinding.
 - **Origin check:** requests other than GET/HEAD that carry `Origin` must come from an allowed
   host; else 403. Stops cross-site posts. Requests without `Origin` (CLI, MCP clients) pass.
+  The one exception: page emits (§4.2.6), `Origin: null` with the trigger's own key, to
+  `POST /api/events/<name>` only (and its preflight).
 - **Optional token:** with env `FIREWHEN_TOKEN` set, every request except `/healthz` needs
   `Authorization: Bearer <token>` or cookie `firewhen_token`; `GET /login?token=…` sets the cookie.
+  A page emit needs the trigger's key instead.
 - **Response headers:** every response, the guard's 401 and 403 included, carries
   `X-Content-Type-Options: nosniff`. The page's files also carry `X-Frame-Options: DENY` and
   `Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none';
@@ -837,6 +871,7 @@ commands use `FIREWHEN_URL` (default `http://127.0.0.1:7790`) and `FIREWHEN_TOKE
 | No reaping as process 1; containers use an init (`--init`) and firewhen warns without one | reaping with `waitpid(-1)` would take the exit statuses tokio waits for |
 | Dockerfile: builder `rust:1.100-alpine` → runtime `busybox:1.37-musl`, user 65534; an optional extra root CA as a build secret | static musl binary for CI or any Linux host; unprivileged at run time; builds behind a TLS-inspecting proxy |
 | IDs: unix ms × 1024 + counter (time-ordered integers), taken after a run's start time | ids before the row is written; time order for trimming, and for bounding `since` queries by id |
+| Page emits: a key file per trigger, read at each request, written by the user's own rule; `wait` follows live events, ended by `dispatched` | the rule that writes the page can rotate the key with it, and firewhen keeps no key store; config holds a path, never the secret (§11). Without `dispatched`, a waiter can't tell "no rule will run" from "not started yet" |
 
 ## 15. Verified platform notes
 
@@ -925,7 +960,11 @@ aarch64, in containers under Colima). Dates are 2026-11-26 to 2026-11-28.
 - Each component has unit tests for its behaviour.
 - End-to-end test (temp data dir, real HTTP): an `every` trigger fires a rule; a probe fires only
   on change; `settle`; emit; parallel and conditional steps; history, stats and cap trimming; PUT
-  `If-Match` conflict; Host and Origin rejection; the token; MCP `list`/`put`/`emit`; trigger
+  `If-Match` conflict; Host and Origin rejection; the token; page emits (`Origin: null` with
+  the trigger's key fires, and with `wait` returns the run's status and output; a wrong key, a
+  key file others can read, a trigger without `page_key_file`, and other paths from
+  `Origin: null` get the same 403; the preflight's CORS headers); `wait` on a plain emit
+  (a run's result; no listening rule returns at once); MCP `list`/`put`/`emit`; trigger
   state survives a restart and `vacuum` waits for the service to stop; pause survives a
   restart; `enabled:` lines and the history cap through the API; a `once` trigger turns itself
   off before its rule runs (and counts as fired without one) and `enable`/`disable` steps turn

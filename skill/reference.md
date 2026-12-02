@@ -37,6 +37,7 @@ A file that stops parsing or validating keeps running its last valid version; `l
 | `restart: 1s` | stream: base delay before restarting an exited command; doubles up to 5 m; resets after 60 s up |
 | `enabled: false` | stop without deleting |
 | `once: true` | fire once, then turn off: firewhen writes `enabled: false` into the file before any rule runs on the event; it counts as fired even with no rule; enabling it again (web page, `POST …/enabled`, an `enable:` step, the file) re-arms it |
+| `page_key_file: ../page.key` | let pages opened from a file (`Origin: null`) emit this trigger, sending the file's key in `X-Firewhen-Key` (see Page emits below) |
 | `description` | free text |
 
 ### Firing
@@ -226,7 +227,16 @@ trigger that doesn't exist; `null`, or `""` over MCP, removes it).
   wake data, so give every field listed, e.g. `{"scheduled_ms": 0}` for a time trigger whose
   rule prints it; a missing one fails the step ("No such key").
 - **EmitResult:** `event_id, fired, note` (`note` explains a baseline, an unchanged value or a
-  false `if`).
+  false `if`), plus `runs` with `wait`: `[{id, rule, status, reason, out, out_truncated}]` for
+  the runs that ended in time (`out`: the last step's stdout, first 1 KiB); `note` says how many
+  were still going.
+- **Page emits:** a page opened from a file can `POST /api/events/<trigger>` with
+  `X-Firewhen-Key: <key>` when the trigger has `page_key_file` (a relative path is from the
+  config directory). The key file is read at each request and counts only when it is a regular
+  file of at least 16 bytes with mode 600 (no group/other bits); the rule that writes the page
+  should write a fresh key into the file and the page. Every refusal is the same 403
+  (`forbidden: page emit refused`); the service log says why. No token is needed for it, and
+  nothing else in the API opens to `Origin: null`.
 - Errors: `{"error", "errors"?, "current_hash"?}`.
 
 ## REST endpoints
@@ -241,7 +251,7 @@ trigger that doesn't exist; `null`, or `""` over MCP, removes it).
 | `DELETE /api/{triggers,rules}/{name}` | optional `If-Match` | 204 |
 | `POST /api/validate/{trigger,rule}` | YAML | `{ok, errors, warnings}` |
 | `POST /api/rules/{name}/test` | `{event?, execute?}` | TestReport |
-| `POST /api/events/{trigger}` | any JSON (empty = `{}`) | EmitResult |
+| `POST /api/events/{trigger}` | any JSON (empty = `{}`); `?wait=30s` (max 5m) answers once the event's runs end | EmitResult |
 | `POST /api/{triggers,rules}/{name}/enabled` | `{"enabled": bool}` | PutOutcome (sets the file's `enabled:` line) |
 | `PATCH /api/settings` | `{"history_max_bytes"?: "10GB", "paused"?: bool, "web"?: bool, "failures"?: "<trigger>" or null}` | DaemonStatus (`paused` = emergency stop, `web` = serve the page) |
 | `GET /api/runs` | `rule, status, since, until, before, limit` (50, max 500) | [RunSummary] |
