@@ -12,7 +12,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tempfile::NamedTempFile;
+use tempfile::TempPath;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -96,12 +96,13 @@ impl Drop for GroupKill {
 
 pub(crate) async fn run(env: &ExecEnv, spec: ExecSpec) -> ActionResult {
     let ExecSpec { mut argv, script, stdin: input, env: vars, cwd: cwd_spec, timeout } = spec;
-    // Kept until the process has ended: the kernel and the script's interpreter read this file.
-    let _script_file = match script {
+    // Kept until the process has ended so the script is not removed early. The path owns no open
+    // file handle: Linux refuses to execute a file that is still open for writing (ETXTBSY).
+    let _script_path = match script {
         Some(script) => match write_script(&script) {
-            Ok(file) => {
-                argv = vec![file.path().to_string_lossy().into_owned()];
-                Some(file)
+            Ok(path) => {
+                argv = vec![path.to_string_lossy().into_owned()];
+                Some(path)
             }
             Err(e) => {
                 return ActionResult::failed(format!(
@@ -249,13 +250,14 @@ pub(crate) async fn run(env: &ExecEnv, spec: ExecSpec) -> ActionResult {
     }
 }
 
-/// An embedded script as a private executable file. The caller holds it until the run ends, then
-/// it is removed; the kernel reads its `#!` line and runs the interpreter.
-fn write_script(text: &str) -> std::io::Result<NamedTempFile> {
+/// An embedded script as a private executable file. The returned path's file is already closed,
+/// because Linux refuses to execute a file still open for writing. The caller holds the path until
+/// the run ends, then it is removed; the kernel reads its `#!` line and runs the interpreter.
+fn write_script(text: &str) -> std::io::Result<TempPath> {
     let mut file = tempfile::Builder::new().prefix("firewhen-").suffix(".script").tempfile()?;
     file.write_all(text.as_bytes())?;
     file.as_file().set_permissions(std::fs::Permissions::from_mode(0o700))?;
-    Ok(file)
+    Ok(file.into_temp_path())
 }
 
 async fn read_into<R: AsyncRead + Unpin>(r: Option<R>, cap: &mut Capture) {
