@@ -86,6 +86,48 @@ async fn success_and_json() {
     assert_eq!(res.json, Some(serde_json::json!(42)));
 }
 
+fn script(text: &str) -> ResolvedAction {
+    ResolvedAction::Exec(ExecSpec {
+        script: Some(text.into()),
+        timeout: Some(Duration::from_secs(20)),
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn scripts_run_as_files_through_their_shebang() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = runner(dir.path());
+
+    // An arbitrary interpreter: cat prints the script file it was handed, as written.
+    let res = r.run(script("#!/bin/cat\nliteral {{ text }}\n")).await;
+    assert!(res.ok, "{res:?}");
+    assert_eq!(res.out, "#!/bin/cat\nliteral {{ text }}\n");
+
+    // stdin, env and cwd are the same as for exec.
+    let s = ExecSpec {
+        script: Some(
+            "#!/bin/sh\nread line\nprintf '%s|%s|%s' \"$WHO\" \"$line\" \"$(pwd -P)\"\n".into(),
+        ),
+        stdin: Some("from stdin".into()),
+        env: vec![("WHO".into(), "env".into())],
+        cwd: Some(".".into()),
+        timeout: Some(Duration::from_secs(20)),
+        ..Default::default()
+    };
+    let res = r.run(ResolvedAction::Exec(s)).await;
+    assert!(res.ok, "{res:?}");
+    let canon = std::fs::canonicalize(dir.path()).unwrap();
+    assert_eq!(res.out, format!("env|from stdin|{}", canon.display()));
+
+    // The temporary file is removed once the run ends.
+    let res = r.run(script("#!/bin/sh\necho \"$0\"\n")).await;
+    assert!(res.ok, "{res:?}");
+    let path = res.out.trim();
+    assert!(path.contains("firewhen-"), "{path}");
+    assert!(!Path::new(path).exists(), "temporary script left behind: {path}");
+}
+
 #[tokio::test]
 async fn failures_and_exit_codes() {
     let dir = tempfile::tempdir().unwrap();

@@ -420,7 +420,7 @@ A step is either one action or a `parallel:` group.
 |---|---|
 | `id` | key in `steps`; default is the 1-based position (`"1"`, `"2"`, nested `"2.1"`) |
 | `if: <expr>` | skip unless true; `steps` holds results so far |
-| `exec` (+ `stdin`, `env`, `cwd`), `http`, `mcp`, `enable`, `disable` or `emit` (+ `data`) | the action (§6), exactly one |
+| `exec` or `script` (+ `stdin`, `env`, `cwd`), `http`, `mcp`, `enable`, `disable` or `emit` (+ `data`) | the action (§6), exactly one |
 | `parallel: [steps]` | run children at once |
 | `timeout` | per attempt; default 10 m |
 | `retry: 3` or `{attempts: 3, backoff: 2s}` | total attempts; backoff doubles after each failure (default 1 s) |
@@ -431,12 +431,12 @@ A step is either one action or a `parallel:` group.
 - A run's status is `ok` unless a step failed with `on_error: stop` (`failed`).
 - A parallel group waits for all its children. It is ok when every child with `on_error: stop`
   is ok; then the group's own `on_error` applies. Child results also appear in `steps`.
-- Exec steps get env `FIREWHEN_RULE`, `FIREWHEN_RUN`, `FIREWHEN_STEP`, `FIREWHEN_EVENT_ID`, and,
-  unless `stdin` is set, the event as JSON on stdin.
+- Exec and script steps get env `FIREWHEN_RULE`, `FIREWHEN_RUN`, `FIREWHEN_STEP`,
+  `FIREWHEN_EVENT_ID`, and, unless `stdin` is set, the event as JSON on stdin.
 
 ## 6. Actions
 
-All strings inside actions are templates (§7).
+All strings inside actions are templates (§7), except `script` scripts (§6.1.1).
 
 ### 6.1 exec
 
@@ -456,6 +456,39 @@ cwd: ../work                                     # default: the config directory
   (`replace`, the rule's `timeout`, pause, shutdown): terminate signal to the group, kill once
   the program exits or after 2 s (a soft stop, like `docker stop`).
 - `ok` is exit code 0. Stored output is capped (`output_max_bytes`).
+
+#### 6.1.1 script
+
+```yaml
+script: |                                  # run by its shebang; literal, not a template
+  #!/usr/bin/env python3
+  import os
+  print(os.environ["LINE"])
+env: {LINE: "{{ event.data.line }}"}       # values come in through env or the event on stdin
+```
+
+- The text is written to a private temporary file (mode 0700) and executed as it is: the kernel
+  reads the first line's `#!` and runs that interpreter, so a script can be shell, Python or
+  anything else with an interpreter. The file is removed when the run ends. The first line must
+  start with `#!`; an empty script or one without a shebang is an error.
+- It runs as an exec runs a program (§6.1): the same `stdin` (the event as JSON by default),
+  `env`, `cwd`, timeout, process group, output cap and result. `config/bin` is first on `PATH`,
+  so `#!/usr/bin/env python3` finds a `bin/python3` first; the working directory is the config
+  directory unless `cwd` is set. Interpreter arguments work as the kernel supports them
+  (`#!/usr/bin/env -S python3 -u`).
+- `exec` still runs commands and existing scripts by name or path (`exec: [deploy.sh]`,
+  `exec: [python3, script.py]`): embed a script only when the rule should carry it.
+- The script is not a template: `{{ }}` in it stays as written, so event data (file names, log
+  lines, page emits) can't become code (§11). Values go in through `env`, whose values are
+  templates, read from the environment (`"$LINE"` in shell, `os.environ["LINE"]` in Python),
+  or the event on stdin. A `{{ … }}` in a script that reads firewhen's variables (`event`,
+  `steps`, `state`, `wake`, `probe`, `now`, `now_ms`, `tz`) is a warning on save; other `{{ }}`,
+  such as a Go template for `docker inspect -f` or a Python dict, is not.
+- For steps and probes; an action has exactly one of `exec`, `script`, `http` and `mcp`.
+- For a shell script there is no `-e`: the result is the last command's exit code; `set -e` in
+  the script stops it at the first failure.
+- History, dry runs and the API show it as an exec with the `script` text; the web page shows
+  the script as written.
 
 ### 6.2 http
 
@@ -555,9 +588,10 @@ err_truncated, out_bytes, err_bytes}`; `error` describes spawn, timeout, connect
   `timestamp(wake.at).getDayOfWeek(tz)` (0 = Sunday). Standard CEL includes `matches`, `contains`, `startsWith`, `size`, `has`,
   `exists`, `all`, `filter`, `map`.
 - JSON ↔ CEL: objects ↔ maps, arrays ↔ lists, integers ↔ int, other numbers ↔ double, null ↔ null.
-- **Templates:** `{{ <expr> }}` inside any action string. Strings render as-is, null as empty,
-  other values as compact JSON. A field that is exactly one `{{ expr }}` keeps the value's type where JSON is accepted
-  (`mcp.args`, `http.json`). `{{{{` renders a literal `{{`.
+- **Templates:** `{{ <expr> }}` inside any action string but a `script` (§6.1.1). Strings render
+  as-is, null as empty, other values as compact JSON. A field that is exactly one `{{ expr }}`
+  keeps the value's type where JSON is accepted (`mcp.args`, `http.json`). `{{{{` renders a
+  literal `{{`.
 
 ```yaml
 if: event.data.line.matches("(?i)sev[12]") && state.net.value == true
@@ -783,7 +817,7 @@ commands use `FIREWHEN_URL` (default `http://127.0.0.1:7790`) and `FIREWHEN_TOKE
 
 ## 11. Security
 
-- The API can create `exec` rules, so it can run any command the service can run.
+- The API can create `exec` and `script` rules, so it can run any command the service can run.
 - Loopback only (`127.0.0.1:7790`).
 - **Host check:** `Host` must be `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or listed
   in `allowed_hosts`; else 403. Stops DNS rebinding.
@@ -803,9 +837,12 @@ commands use `FIREWHEN_URL` (default `http://127.0.0.1:7790`) and `FIREWHEN_TOKE
   file's permissions (§4).
 - **Parsing:** YAML has a size budget (§4); request bodies are capped (2 MB REST, 4 MB MCP).
 - **http steps:** an https → http redirect fails the step (§6.2).
-- Templates never pass through a shell. Secrets belong in the service's environment or the OS's
-  secret store (macOS Keychain, Linux Secret Service), read by a `bin/` script, not in config.
-  Commands run as the user, with the user's files and programs.
+- Templates never pass through a shell or an interpreter: `script` text is literal (§6.1.1), so
+  event data reaches it only as environment variables or stdin. Secrets belong in the service's
+  environment or the OS's secret store (macOS Keychain, Linux Secret Service), read by a `bin/`
+  script, not in config. Commands run as the user, with the user's files and programs.
+- **Embedded scripts:** a `script` is written to a temporary file with mode 0700 (owner only)
+  and removed when the run ends; it is never written into the config directory or history.
 - **No `unsafe`** outside two audited places (§14).
 
 ## 12. Performance and resource targets
@@ -872,6 +909,7 @@ commands use `FIREWHEN_URL` (default `http://127.0.0.1:7790`) and `FIREWHEN_TOKE
 | Dockerfile: builder `rust:1.100-alpine` → runtime `busybox:1.37-musl`, user 65534; an optional extra root CA as a build secret | static musl binary for CI or any Linux host; unprivileged at run time; builds behind a TLS-inspecting proxy |
 | IDs: unix ms × 1024 + counter (time-ordered integers), taken after a run's start time | ids before the row is written; time order for trimming, and for bounding `since` queries by id |
 | Page emits: a key file per trigger, read at each request, written by the user's own rule; `wait` follows live events, ended by `dispatched` | the rule that writes the page can rotate the key with it, and firewhen keeps no key store; config holds a path, never the secret (§11). Without `dispatched`, a waiter can't tell "no rule will run" from "not started yet" |
+| `script:` runs the literal text as a temporary file through its `#!` interpreter | event data spliced into code runs as code; passed through env it stays data, so templates never reach an interpreter (§11). A file with a shebang is the one way to run shell, Python or anything else without a runner and API shape per language; the file is private and removed after the run |
 
 ## 15. Verified platform notes
 
@@ -960,8 +998,9 @@ aarch64, in containers under Colima). Dates are 2026-11-26 to 2026-11-28.
 - Each component has unit tests for its behaviour.
 - End-to-end test (temp data dir, real HTTP): an `every` trigger fires a rule; a probe fires only
   on change; `settle`; emit; parallel and conditional steps; history, stats and cap trimming; PUT
-  `If-Match` conflict; Host and Origin rejection; the token; page emits (`Origin: null` with
-  the trigger's key fires, and with `wait` returns the run's status and output; a wrong key, a
+  `If-Match` conflict; `script` steps run literal text through their shebang (event data
+  through `env` stays text, the event on stdin, an arbitrary interpreter, a failing exit code);
+  Host and Origin rejection; the token; page emits (`Origin: null` with the trigger's key fires, and with `wait` returns the run's status and output; a wrong key, a
   key file others can read, a trigger without `page_key_file`, and other paths from
   `Origin: null` get the same 403; the preflight's CORS headers); `wait` on a plain emit
   (a run's result; no listening rule returns at once); MCP `list`/`put`/`emit`; trigger

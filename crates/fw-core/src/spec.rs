@@ -127,11 +127,13 @@ pub struct McpActionSpec {
     pub args: Option<Value>,
 }
 
-/// An action: exactly one of `exec`, `http`, `mcp`.
+/// An action: exactly one of `exec`, `script`, `http`, `mcp`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionSpec {
     pub exec: Option<Vec<String>>,
+    /// A script run by its `#!` interpreter; literal, not a template (SPEC.md §6.1.1).
+    pub script: Option<String>,
     pub stdin: Option<StdinSpec>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -210,6 +212,7 @@ pub struct StepSpec {
     pub if_: Option<String>,
     pub parallel: Option<Vec<StepSpec>>,
     pub exec: Option<Vec<String>>,
+    pub script: Option<String>,
     pub stdin: Option<StdinSpec>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -232,6 +235,7 @@ impl StepSpec {
     pub fn action(&self) -> ActionSpec {
         ActionSpec {
             exec: self.exec.clone(),
+            script: self.script.clone(),
             stdin: self.stdin.clone(),
             env: self.env.clone(),
             cwd: self.cwd.clone(),

@@ -322,6 +322,7 @@ pub fn step(id: &str, action: CompiledAction) -> CompiledStep {
 pub fn exec_action(argv: &[&str]) -> CompiledAction {
     CompiledAction::Exec {
         argv: argv.iter().map(|a| tpl(a)).collect(),
+        script: None,
         stdin: None,
         env: Vec::new(),
         cwd: None,

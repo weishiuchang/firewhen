@@ -381,6 +381,47 @@ do:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_steps_run_through_their_shebang() {
+    // Event data reaches the script through env, so `$(…)` in it stays text; the script's own
+    // `{{ … }}` is not a template.
+    let rule = r#"on: go
+do:
+  - id: env
+    script: |
+      #!/bin/sh
+      printf '%s\n' "$WHO" | tr a-z A-Z
+      echo '{{ x }}'
+    env: {WHO: "{{ event.data.who }}"}
+  - id: event
+    script: |
+      #!/bin/sh
+      grep -o '"who":"[^"]*"'
+  - id: literal
+    script: |
+      #!/bin/cat
+      {{ x }}
+  - id: fails
+    script: |
+      #!/bin/sh
+      exit 4
+    on_error: continue
+"#;
+    let fw =
+        start(&[("triggers/go.yaml", "description: event only\n"), ("rules/script.yaml", rule)])
+            .await;
+    fw.emit("go", json!({"who": "bob $(echo pwned)"})).await;
+    let detail = fw.first_ok_run("script").await;
+    assert_eq!(step(&detail, "env")["out"], "BOB $(ECHO PWNED)\n{{ x }}\n");
+    assert_eq!(step(&detail, "event")["out"], "\"who\":\"bob $(echo pwned)\"\n");
+    assert_eq!(step(&detail, "literal")["out"], "#!/bin/cat\n{{ x }}\n");
+    assert_eq!(
+        (step(&detail, "fails")["ok"].as_bool(), step(&detail, "fails")["exit"].as_i64()),
+        (Some(false), Some(4))
+    );
+    fw.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_stats_and_cap_trimming() {
     const RUNS: u64 = 60;
     let fw = start(&[

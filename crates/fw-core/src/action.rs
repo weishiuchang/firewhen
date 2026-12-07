@@ -62,7 +62,11 @@ pub struct EmitSpec {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExecSpec {
     /// Program and arguments; `argv[0]` is looked up on PATH with the config `bin/` dir first.
+    /// Empty for `script`, which runs from a temporary file through its shebang.
     pub argv: Vec<String>,
+    /// An embedded script, run by its `#!` interpreter (SPEC.md §6.1.1). Literal text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub stdin: Option<String>,
     /// Added to (and overriding) the service's own environment.
     pub env: Vec<(String, String)>,

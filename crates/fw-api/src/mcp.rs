@@ -35,8 +35,10 @@ texts, such as prompts, for `stdin: {template: <name>}`; prefer them to long arg
 one action or `parallel: [steps]`, with optional `id`, `if`, `timeout`, `retry`, \
 `on_error: stop|continue`.
 - Actions: `exec: [argv]` (+ `stdin` text or `{template: <name>}`, `env`, `cwd`; never a \
-shell; config/bin is first on PATH; steps get the event as JSON on stdin), \
-`http: {method, url, headers, body, json}`, `mcp: {server, tool, args}`. Steps only: `enable: [triggers]` / `disable: [triggers]` turn \
+shell; config/bin is first on PATH; steps get the event as JSON on stdin), `script: <text>` \
+(an embedded script run by its `#!` interpreter, e.g. `#!/bin/sh` or `#!/usr/bin/env python3`; \
+not a template: pass values with `env: {NAME: \"{{ expr }}\"}` and read them from the \
+environment), `http: {method, url, headers, body, json}`, `mcp: {server, tool, args}`. Steps only: `enable: [triggers]` / `disable: [triggers]` turn \
 triggers on or off (their `enabled:` line); `emit: <trigger>` with optional `data: {...}` \
 fires a trigger (kind `rule`; a chain stops after 8 emits in a row); names are literal.
 - Failed runs: `settings` with `failures: <trigger>` makes firewhen emit that (event-only) \
@@ -47,7 +49,7 @@ event}; one rule on it can notify the user.
 `probe`, `now`, `now_ms` (unix seconds/ms), `tz` (the time zone name). CEL's date methods use \
 UTC unless given a zone: `timestamp(now).getHours(tz)`. Extra functions: date(t, tz) \
 (\"2026-11-27\" in that zone), dur(\"10m\"), json(x), parse_json(s), trim(s), lower(s), \
-upper(s). Action strings are templates: `{{ expr }}`.
+upper(s). Action strings are templates (`{{ expr }}`), except `script` scripts.
 - Names match ^[a-z0-9][a-z0-9_-]{0,63}$. Durations: 500ms, 30s, 2m, 1h30m, 1d.
 
 Workflow: `list`, then `get` a file and pass its `info.hash` as `if_match` to `put`; `test` a \

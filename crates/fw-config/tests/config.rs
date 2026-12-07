@@ -76,17 +76,32 @@ fn trigger_validation_errors() {
         ("settle: 0\n", "settle: must be greater than 0"),
         ("if: 'a &&'\n", "if: cannot compile"),
         ("value: 'nope('\n", "value: cannot compile"),
-        ("probe: {}\n", "probe: needs one of exec, http or mcp"),
+        ("probe: {}\n", "probe: needs one of exec, script, http or mcp"),
         (
             "probe: {exec: [x], http: {url: 'https://x/'}}\n",
-            "exactly one of exec, http, mcp (found exec, http)",
+            "exactly one of exec, script, http, mcp (found exec, http)",
         ),
         (
             "probe: {http: {url: 'https://x/'}, stdin: hi}\n",
-            "probe: stdin, env and cwd are only for exec",
+            "probe: stdin, env and cwd are only for exec and script",
         ),
-        ("probe: {mcp: {server: s, tool: t}, cwd: /}\n", "stdin, env and cwd are only for exec"),
+        (
+            "probe: {mcp: {server: s, tool: t}, cwd: /}\n",
+            "stdin, env and cwd are only for exec and script",
+        ),
         ("probe: {exec: []}\n", "probe: exec: needs a command"),
+        (
+            "probe: {exec: [x], script: y}\n",
+            "exactly one of exec, script, http, mcp (found exec, script)",
+        ),
+        ("probe: {script: ' '}\n", "probe: script: needs a script"),
+        ("probe: {script: 'echo hi'}\n", "probe: script: needs a shebang"),
+        (
+            "probe: {script: '#!/bin/sh', env: {'A=B': v}}\n",
+            "probe: script: env: invalid variable name `A=B`",
+        ),
+        ("probe: {script: '#!/bin/sh', stdin: '{{ ( }}'}\n", "probe: script: stdin:"),
+        ("probe: {script: [x]}\n", "expected string scalar"),
         ("probe: {exec: ['{{ x( }}']}\n", "probe: exec[0]: cannot compile"),
         ("probe: {exec: [x], env: {'A=B': v}}\n", "probe: exec: env: invalid variable name `A=B`"),
         ("probe: {exec: [x], env: {A: '{{ }}'}}\n", "probe: exec: env.A:"),
@@ -129,6 +144,62 @@ fn trigger_validation_errors() {
 }
 
 #[test]
+fn scripts_run_with_their_shebang_and_are_not_templates() {
+    use fw_core::action::ResolvedAction;
+    let (_d, mgr) = setup();
+    let root = mgr.root().to_path_buf();
+    put(
+        &root,
+        "triggers/disk.yaml",
+        "every: 1m\nprobe:\n  script: |\n    #!/bin/sh\n    df -P / | awk 'NR==2 {print $5+0}'\n",
+    );
+    put(
+        &root,
+        "rules/say.yaml",
+        "on: disk\ndo:\n  - script: |\n      #!/usr/bin/env python3\n      import os\n      print(\"{{ x }}\", os.environ[\"WHO\"])\n    env: {WHO: '{{ event.data.who }}'}\n    cwd: work\n",
+    );
+    let r = mgr.load();
+    assert_eq!(r.errors, 0, "{:?}", r.objects);
+    let render = |a: &CompiledAction| match a.render(&json!({"event": {"data": {"who": "bob"}}})) {
+        Ok(ResolvedAction::Exec(e)) => e,
+        other => panic!("{other:?}"),
+    };
+    let probe = render(trigger(&r, "disk").probe.as_ref().unwrap());
+    assert_eq!(probe.script.as_deref(), Some("#!/bin/sh\ndf -P / | awk 'NR==2 {print $5+0}'\n"));
+    assert!(probe.argv.is_empty());
+    let StepKind::Action(a) = &rule(&r, "say").steps[0].kind else { panic!() };
+    let step = render(a);
+    assert_eq!(
+        step.script.as_deref(),
+        Some("#!/usr/bin/env python3\nimport os\nprint(\"{{ x }}\", os.environ[\"WHO\"])\n")
+    );
+    assert_eq!(step.env, [("WHO".to_string(), "bob".to_string())]);
+    assert_eq!(step.cwd.as_deref(), Some("work"));
+    assert_eq!(step.stdin, None, "the event as JSON, as for exec");
+
+    // `{{ … }}` reading firewhen's variables was meant as a template: a warning says how to
+    // pass the value. A script's own `{{ }}` (a Go template) is left alone.
+    let w = mgr
+        .validate(
+            Kind::Rule,
+            "on: disk\ndo: [{script: \"#!/bin/sh\necho '{{ event.data.who }}'\"}]\n",
+        )
+        .unwrap();
+    assert_eq!(
+        w,
+        ["step 1: script: {{ … }} is not expanded in scripts; pass the value through env: \
+          {NAME: \"{{ … }}\"} and use it in the script"]
+    );
+    let go = "on: disk\ndo: [{script: \"#!/bin/sh\ndocker inspect -f '{{.State.Status}}' web\"}]\n";
+    assert_eq!(mgr.validate(Kind::Rule, go).unwrap(), Vec::<String>::new());
+    let e = errors(&mgr, Kind::Rule, "on: disk\ndo: [{script: '#!/bin/sh', emit: disk}]\n");
+    assert!(
+        e.contains("emit is a step of its own, not combined with exec, script, http or mcp"),
+        "{e}"
+    );
+}
+
+#[test]
 fn rule_validation_errors() {
     let (_d, mgr) = setup();
     let cases = [
@@ -139,8 +210,14 @@ fn rule_validation_errors() {
         ("on: a\ncooldown: 0\ndo: [{exec: [x]}]\n", "cooldown: must be greater than 0"),
         ("on: a\ntimeout: 0\ndo: [{exec: [x]}]\n", "timeout: must be greater than 0"),
         ("on: a\nif: '1 +'\ndo: [{exec: [x]}]\n", "if: cannot compile"),
-        ("on: a\ndo: [{}]\n", "step 1: needs one of exec, http, mcp, enable, disable or emit"),
-        ("on: a\ndo: [{id: x}]\n", "step 1: needs one of exec, http, mcp, enable, disable or emit"),
+        (
+            "on: a\ndo: [{}]\n",
+            "step 1: needs one of exec, script, http, mcp, enable, disable or emit",
+        ),
+        (
+            "on: a\ndo: [{id: x}]\n",
+            "step 1: needs one of exec, script, http, mcp, enable, disable or emit",
+        ),
         ("on: a\ndo: [{parallel: []}]\n", "step 1: parallel: needs at least one step"),
         (
             "on: a\ndo: [{parallel: [{exec: [x]}], exec: [y]}]\n",
@@ -1195,13 +1272,13 @@ fn emit_steps_and_rule_time_zones() {
         ("do: [{emit: next, exec: [x]}]", "step 1: emit is a step of its own"),
         (
             "do: [{emit: next, enable: [a]}]",
-            "step 1: enable is a step of its own, not combined with exec, http, mcp or emit",
+            "step 1: enable is a step of its own, not combined with exec, script, http, mcp or emit",
         ),
         ("do: [{emit: next, stdin: x}]", "step 1: stdin, env, cwd and timeout don't apply to emit"),
         ("do: [{emit: '{{ event.data.t }}'}]", "invalid trigger name `{{ event.data.t }}`"),
         ("do: [{exec: [x], data: {a: 1}}]", "step 1: data belongs to an emit step"),
         ("do: [{emit: next, data: '{{ nope( }}'}]", "step 1: emit: data: cannot compile"),
-        ("do: [{}]", "step 1: needs one of exec, http, mcp, enable, disable or emit"),
+        ("do: [{}]", "step 1: needs one of exec, script, http, mcp, enable, disable or emit"),
     ];
     for (body, want) in cases {
         let yaml = format!("on: next\n{body}\n");

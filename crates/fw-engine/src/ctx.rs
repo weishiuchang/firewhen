@@ -103,6 +103,7 @@ mod tests {
     fn vars_from_actions() {
         let exec = CompiledAction::Exec {
             argv: vec![t("echo"), t("{{ event.id }}")],
+            script: None,
             stdin: Some(t("{{ steps['1'].out }}")),
             env: vec![],
             cwd: None,

@@ -295,7 +295,8 @@ probe:
 ```
 
 **Rules** run steps in order, or several at once, with conditions, retries, timeouts and
-fallbacks. A step runs a command (`exec`), calls a web API (`http`) or an MCP tool (`mcp`). It
+fallbacks. A step runs a command (`exec`) or an embedded script (`script`), calls a web API
+(`http`) or an MCP tool (`mcp`). It
 can also turn triggers on or off (`enable`, `disable`), or fire another trigger (`emit`), so one
 rule can start the next.
 
@@ -303,6 +304,26 @@ rule can start the next.
 under `templates:`, and feeds one to a command with `stdin: {template: <name>}`, as the homelab
 rule above does. Without `stdin:`, a command gets the event as JSON on stdin; `stdin: ""` gives
 it nothing.
+
+**Scripts.** `exec` runs one program with its arguments, never through a shell, so it can run a
+script you keep in `bin/` (`exec: [my-script, arg]`). To keep the script in the rule instead,
+use `script:` with a shebang. firewhen writes it to a private temporary file and runs it, so it
+can be shell, Python or anything else with an interpreter:
+
+```yaml
+# config/rules/error-log.yaml: keeps the errors from app.log, shows the last five
+on: app-errors
+do:
+  - script: |
+      #!/bin/sh
+      printf '%s %s\n' "$(date +%H:%M)" "$LINE" >> ../errors.txt
+      tail -n 5 ../errors.txt
+    env: {LINE: "{{ event.data.line }}"}
+```
+
+`{{ }}` isn't filled in inside a script, so a file name or log line can't run as code: hand
+values over in `env:` and read them from the environment (`"$LINE"` in shell,
+`os.environ["LINE"]` in Python).
 
 **Only once.** `once: true` makes a trigger fire once and turn itself off; a rule can arm it
 again with an `enable:` step. For example, catch the first error after each deploy:

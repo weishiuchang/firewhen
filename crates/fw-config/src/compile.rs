@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The variables in scope in expressions (SPEC.md §7).
+const CONTEXT_VARS: [&str; 8] = ["event", "state", "steps", "wake", "probe", "now", "now_ms", "tz"];
+
 /// What compilation depends on besides the file itself.
 pub(crate) struct Env<'a> {
     /// Canonical config directory.
@@ -290,26 +293,34 @@ impl Cx<'_, '_> {
     }
 
     fn action(&mut self, at: &str, a: &ActionSpec, use_: Use) -> Option<CompiledAction> {
-        let kinds: Vec<&str> =
-            [("exec", a.exec.is_some()), ("http", a.http.is_some()), ("mcp", a.mcp.is_some())]
-                .into_iter()
-                .filter_map(|(n, set)| set.then_some(n))
-                .collect();
+        let kinds: Vec<&str> = [
+            ("exec", a.exec.is_some()),
+            ("script", a.script.is_some()),
+            ("http", a.http.is_some()),
+            ("mcp", a.mcp.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(n, set)| set.then_some(n))
+        .collect();
         match kinds.len() {
             0 => self.err(
                 at,
                 match use_ {
-                    Use::Probe => "needs one of exec, http or mcp",
-                    Use::Step => "needs one of exec, http, mcp, enable, disable or emit",
+                    Use::Probe => "needs one of exec, script, http or mcp",
+                    Use::Step => "needs one of exec, script, http, mcp, enable, disable or emit",
                 },
             ),
             1 => {}
-            _ => {
-                self.err(at, format!("exactly one of exec, http, mcp (found {})", kinds.join(", ")))
-            }
+            _ => self.err(
+                at,
+                format!("exactly one of exec, script, http, mcp (found {})", kinds.join(", ")),
+            ),
         }
-        if a.exec.is_none() && (a.stdin.is_some() || !a.env.is_empty() || a.cwd.is_some()) {
-            self.err(at, "stdin, env and cwd are only for exec");
+        if a.exec.is_none()
+            && a.script.is_none()
+            && (a.stdin.is_some() || !a.env.is_empty() || a.cwd.is_some())
+        {
+            self.err(at, "stdin, env and cwd are only for exec and script");
         }
         let default_timeout = match use_ {
             Use::Probe => defaults::PROBE_TIMEOUT,
@@ -323,6 +334,9 @@ impl Cx<'_, '_> {
         }
         if let Some(argv) = &a.exec {
             return self.exec(at, argv, a, timeout);
+        }
+        if let Some(script) = &a.script {
+            return self.script(at, script, a, timeout);
         }
         if let Some(h) = &a.http {
             let at = format!("{at}: http");
@@ -396,6 +410,48 @@ impl Cx<'_, '_> {
         }
         let argv: Vec<Option<Template>> =
             argv.iter().enumerate().map(|(i, s)| self.template(&format!("{at}[{i}]"), s)).collect();
+        let argv = argv.into_iter().collect::<Option<Vec<_>>>();
+        self.process(&at, argv, None, a, timeout)
+    }
+
+    /// `script:` is run as a file by its `#!` interpreter, as is: it is not a template, so event
+    /// data can't become code in it. Values come in through `env` (whose values are templates) or
+    /// the event on stdin (SPEC.md §6.1.1).
+    fn script(
+        &mut self,
+        at: &str,
+        script: &str,
+        a: &ActionSpec,
+        timeout: Duration,
+    ) -> Option<CompiledAction> {
+        let at = format!("{at}: script");
+        if script.trim().is_empty() {
+            self.err(&at, "needs a script");
+        } else if !script.starts_with("#!") {
+            self.err(
+                &at,
+                "needs a shebang on its first line, e.g. `#!/bin/sh` or `#!/usr/bin/env python3`",
+            );
+        } else if Template::parse(script).is_ok_and(|t| CONTEXT_VARS.iter().any(|v| t.uses(v))) {
+            // `{{ … }}` reading firewhen's variables was meant as a template; other `{{ }}`
+            // (Go templates for docker or kubectl, a Python dict) is the script's own.
+            self.warnings.push(format!(
+                "{at}: {{{{ … }}}} is not expanded in scripts; pass the value through env: \
+                 {{NAME: \"{{{{ … }}}}\"}} and use it in the script"
+            ));
+        }
+        self.process(&at, None, Some(script.to_string()), a, timeout)
+    }
+
+    /// The parts `exec` and `script` share: `stdin`, `env` and `cwd`.
+    fn process(
+        &mut self,
+        at: &str,
+        argv: Option<Vec<Template>>,
+        script: Option<String>,
+        a: &ActionSpec,
+        timeout: Duration,
+    ) -> Option<CompiledAction> {
         let stdin = match &a.stdin {
             None => None,
             Some(StdinSpec::Text(t)) => self.template(&format!("{at}: stdin"), t),
@@ -413,8 +469,14 @@ impl Cx<'_, '_> {
             }
         }
         let cwd = a.cwd.as_ref().and_then(|c| self.template(&format!("{at}: cwd"), c));
-        let argv: Vec<Template> = argv.into_iter().collect::<Option<_>>()?;
-        Some(CompiledAction::Exec { argv, stdin, env, cwd, timeout })
+        Some(CompiledAction::Exec {
+            argv: argv.unwrap_or_default(),
+            script,
+            stdin,
+            env,
+            cwd,
+            timeout,
+        })
     }
 
     /// A rule's `templates`, each compiled once, so a broken one shows even when no step uses it.
@@ -543,7 +605,12 @@ impl Cx<'_, '_> {
         let gate = self.program(&format!("{at}: if"), s.if_.as_ref());
         let switch = s.enable.is_some() || s.disable.is_some();
         let emit = s.emit.is_some();
-        let has_action = s.exec.is_some() || s.http.is_some() || s.mcp.is_some() || switch || emit;
+        let has_action = s.exec.is_some()
+            || s.script.is_some()
+            || s.http.is_some()
+            || s.mcp.is_some()
+            || switch
+            || emit;
         if s.data.is_some() && !emit {
             self.err(&at, "data belongs to an emit step");
         }
@@ -602,10 +669,17 @@ impl Cx<'_, '_> {
                 return None;
             }
         };
-        if s.exec.is_some() || s.http.is_some() || s.mcp.is_some() || s.emit.is_some() {
+        if s.exec.is_some()
+            || s.script.is_some()
+            || s.http.is_some()
+            || s.mcp.is_some()
+            || s.emit.is_some()
+        {
             self.err(
                 at,
-                format!("{key} is a step of its own, not combined with exec, http, mcp or emit"),
+                format!(
+                    "{key} is a step of its own, not combined with exec, script, http, mcp or emit"
+                ),
             );
             return None;
         }
@@ -636,8 +710,8 @@ impl Cx<'_, '_> {
     /// `emit: trigger` with optional `data:`: a literal name (unknown ones are warnings, as in
     /// `on:`); `data` is any JSON value, its strings templates.
     fn emit(&mut self, at: &str, s: &StepSpec) -> Option<CompiledAction> {
-        if s.exec.is_some() || s.http.is_some() || s.mcp.is_some() {
-            self.err(at, "emit is a step of its own, not combined with exec, http or mcp");
+        if s.exec.is_some() || s.script.is_some() || s.http.is_some() || s.mcp.is_some() {
+            self.err(at, "emit is a step of its own, not combined with exec, script, http or mcp");
             return None;
         }
         if s.stdin.is_some() || !s.env.is_empty() || s.cwd.is_some() || s.timeout.is_some() {

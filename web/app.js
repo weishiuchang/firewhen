@@ -1475,6 +1475,10 @@ do:
   # - enable: [other-trigger]       # or disable: [...]: turn triggers on or off
   # - emit: other-trigger           # fire a trigger (kind "rule"), with optional data:
   #   data: {from: "{{ event.trigger }}"}
+  # - script: |                      # an embedded script; its shebang picks the interpreter
+  #     #!/bin/sh
+  #     printf '%s\n' "$TRIGGER" >> fired.log
+  #   env: {TRIGGER: "{{ event.trigger }}"}
   # - exec: [pi, -p, --no-session]
   #   stdin: {template: prompt.md}  # one of the templates below
 
@@ -1488,7 +1492,10 @@ do:
     a = obj(a);
     const rows = [];
     if (a.kind === 'exec') {
-      rows.push(h('code', null, argvText(a.argv)));
+      if (a.script !== null && a.script !== undefined) {
+        rows.push(h('code', null, 'script'));
+        rows.push(pre(clip(str(a.script)), 'block small'));
+      } else rows.push(h('code', null, argvText(a.argv)));
       rows.push(h('div', { class: 'small' }, 'stdin: ',
         a.stdin === null || a.stdin === undefined ? h('span', { class: 'muted' }, 'the event as JSON (default)')
           : a.stdin === '' ? h('span', { class: 'muted' }, 'empty') : pre(clip(str(a.stdin)), 'block small')));

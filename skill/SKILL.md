@@ -8,9 +8,9 @@ description: Use when the user wants something done automatically when something
 firewhen is a service on the user's machine that fires actions when something happens. A
 **trigger** wakes (on a schedule, a file change, a line from a long-running command, or an emitted
 event), can **probe** a value on each wake and then fires only when the value changes. A **rule**
-listens to triggers, checks a condition and runs **steps**: `exec` (a command), `http` (a
-request), `mcp` (a tool call), `enable`/`disable` (turn triggers on or off) or `emit` (fire a
-trigger). Each trigger and rule is one YAML file; the files are the source of truth and changes apply at once. Full field
+listens to triggers, checks a condition and runs **steps**: `exec` (a command or existing
+script), `script` (an embedded script with a shebang), `http` (a request), `mcp` (a tool call),
+`enable`/`disable` (turn triggers on or off) or `emit` (fire a trigger). Each trigger and rule is one YAML file; the files are the source of truth and changes apply at once. Full field
 list: [reference.md](reference.md).
 
 ## Reaching it
@@ -110,7 +110,7 @@ first probe value is a baseline (never fires); the value didn't change; the rule
   (fire once, then turn off: firewhen writes `enabled: false`; enabling it again re-arms it).
 - Rule: `on` (trigger or list), `do` (steps), optional `if`, `cooldown`, `concurrency`,
   `overlap` (`queue`/`drop`/`replace`), `timeout`, `templates` (named texts, such as prompts).
-- Step: one action (`exec` + `stdin` (text, or `{template: <name>}` from the rule's
+- Step: one action (`exec` or `script` + `stdin` (text, or `{template: <name>}` from the rule's
   `templates`)/`env`/`cwd`, `http`, `mcp`, `enable`/`disable` with
   trigger names, or `emit: <trigger>` with optional `data:`) or `parallel: [steps]`; with `id`,
   `if`, `timeout` (10 m), `retry`, `on_error` (`stop`/`continue`).
@@ -120,10 +120,14 @@ first probe value is a baseline (never fires); the value didn't change; the rule
   makes firewhen emit that trigger, kind `rule`, data `{rule, run, status, error, trigger,
   event}`, whenever a run fails or times out (not test runs; not runs on that trigger itself).
   When you set up unattended rules for the user, offer this once, with a rule that tells them.
-- Expressions are CEL; action strings are templates: `{{ expr }}`.
+- Expressions are CEL; action strings are templates: `{{ expr }}`, except `script` text.
 - Exec never uses a shell; `config/bin/` is first on `PATH`; steps get the event as JSON on stdin
-  unless `stdin` is set. `note` below is the seeded `bin/note` script: it prints its arguments,
-  and the output shows in the run.
+  unless `stdin` is set. `exec` runs commands and existing scripts by name or path
+  (`exec: [my-script, arg]`). `script:` embeds the text in the rule and runs it through its
+  shebang (`#!/bin/sh`, `#!/usr/bin/env python3`, …), with the same `stdin`, `env` and `cwd`.
+  The script is literal: pass values through `env` (`env: {FILE: "{{ event.data.paths[0] }}"}`,
+  then `"$FILE"` in shell or `os.environ["FILE"]` in Python), never `{{ }}` in it. `note` below
+  is the seeded `bin/note` script: it prints its arguments, and the output shows in the run.
 
 ## Examples
 
@@ -164,7 +168,9 @@ timestamps fire every time); extract what matters, e.g. `value: probe.out.contai
 # 3. trigger disk_full: a condition held for 10 minutes
 every: 1m
 probe:
-  exec: [sh, -c, "df -P / | awk 'NR==2 {print $5+0}'"]
+  script: |
+    #!/bin/sh
+    df -P / | awk 'NR==2 {print $5+0}'
 value: probe.json > 90
 settle: 10m
 ---
@@ -380,4 +386,5 @@ and checked on save. On stdin, a prompt also stays out of the command line that 
   `EnvironmentFile=` line in the systemd unit): `mcp_servers` header values expand `${VAR}`, and
   exec steps inherit the environment. `http` steps don't expand variables.
 - Event data comes from outside (log lines, file names, payloads). Passing it as an argv element
-  is safe; splicing it into `sh -c "…"` lets it run as shell code.
+  or through `env` to a `script` is safe; splicing it into `exec: [sh, -c, "…{{ … }}…"]` lets it
+  run as shell code.

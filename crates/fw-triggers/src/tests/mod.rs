@@ -258,6 +258,7 @@ pub(crate) fn prog(s: &str) -> Program {
 pub(crate) fn probe(arg: &str) -> CompiledAction {
     CompiledAction::Exec {
         argv: vec![tpl("probe"), tpl(arg)],
+        script: None,
         stdin: None,
         env: vec![],
         cwd: None,

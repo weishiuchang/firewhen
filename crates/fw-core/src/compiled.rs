@@ -90,6 +90,8 @@ impl CompiledTrigger {
 pub enum CompiledAction {
     Exec {
         argv: Vec<Template>,
+        /// An embedded script run by its `#!` interpreter; literal, not a template.
+        script: Option<String>,
         stdin: Option<Template>,
         env: Vec<(String, Template)>,
         cwd: Option<Template>,
@@ -187,9 +189,10 @@ impl CompiledAction {
     pub fn render<'a>(&self, ctx: impl Into<Ctx<'a>>) -> Result<ResolvedAction, ExprError> {
         let ctx = ctx.into();
         Ok(match self {
-            CompiledAction::Exec { argv, stdin, env, cwd, timeout } => {
+            CompiledAction::Exec { argv, script, stdin, env, cwd, timeout } => {
                 ResolvedAction::Exec(ExecSpec {
                     argv: argv.iter().map(|t| t.render(ctx)).collect::<Result<_, _>>()?,
+                    script: script.clone(),
                     stdin: stdin.as_ref().map(|t| t.render(ctx)).transpose()?,
                     env: env
                         .iter()

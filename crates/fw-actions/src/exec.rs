@@ -6,11 +6,13 @@ use fw_core::compiled::defaults::STEP_TIMEOUT;
 use fw_core::util::format_duration;
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::ffi::{OsStr, OsString};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -93,15 +95,30 @@ impl Drop for GroupKill {
 }
 
 pub(crate) async fn run(env: &ExecEnv, spec: ExecSpec) -> ActionResult {
-    let Some(arg0) = spec.argv.first() else {
+    let ExecSpec { mut argv, script, stdin: input, env: vars, cwd: cwd_spec, timeout } = spec;
+    // Kept until the process has ended: the kernel and the script's interpreter read this file.
+    let _script_file = match script {
+        Some(script) => match write_script(&script) {
+            Ok(file) => {
+                argv = vec![file.path().to_string_lossy().into_owned()];
+                Some(file)
+            }
+            Err(e) => {
+                return ActionResult::failed(format!(
+                    "script: cannot create a temporary file: {e}"
+                ));
+            }
+        },
+        None => None,
+    };
+    let Some(arg0) = argv.first() else {
         return ActionResult::failed("exec: empty argument list");
     };
-    let cwd = match &spec.cwd {
+    let cwd = match &cwd_spec {
         Some(c) if !c.is_empty() => env.default_cwd.join(c),
         _ => env.default_cwd.clone(),
     };
-    let path_var = spec
-        .env
+    let path_var = vars
         .iter()
         .rev()
         .find(|(k, _)| k == "PATH")
@@ -114,14 +131,14 @@ pub(crate) async fn run(env: &ExecEnv, spec: ExecSpec) -> ActionResult {
 
     let mut cmd = Command::new(&program);
     cmd.arg0(arg0)
-        .args(&spec.argv[1..])
+        .args(&argv[1..])
         .current_dir(&cwd)
         .env("PATH", &env.path)
         .env("PWD", &cwd)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
+        .envs(vars.iter().map(|(k, v)| (k, v)))
         .process_group(0)
         .kill_on_drop(true)
-        .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
@@ -143,8 +160,7 @@ pub(crate) async fn run(env: &ExecEnv, spec: ExecSpec) -> ActionResult {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let mut proc = Running { child: Some(child), group, armed: true };
-    let input = spec.stdin;
-    let limit = spec.timeout.unwrap_or(STEP_TIMEOUT);
+    let limit = timeout.unwrap_or(STEP_TIMEOUT);
     let deadline = Instant::now() + limit;
     let mut out = Capture::new(env.output_max_bytes);
     let mut err = Capture::new(env.output_max_bytes);
@@ -231,6 +247,15 @@ pub(crate) async fn run(env: &ExecEnv, spec: ExecSpec) -> ActionResult {
         err_bytes: err.bytes,
         ..Default::default()
     }
+}
+
+/// An embedded script as a private executable file. The caller holds it until the run ends, then
+/// it is removed; the kernel reads its `#!` line and runs the interpreter.
+fn write_script(text: &str) -> std::io::Result<NamedTempFile> {
+    let mut file = tempfile::Builder::new().prefix("firewhen-").suffix(".script").tempfile()?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    Ok(file)
 }
 
 async fn read_into<R: AsyncRead + Unpin>(r: Option<R>, cap: &mut Capture) {

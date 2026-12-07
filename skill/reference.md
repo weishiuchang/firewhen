@@ -28,7 +28,7 @@ A file that stops parsing or validating keeps running its last valid version; `l
 | `stream: [argv]` | long-running command; each stdout line is a wake (lines over 64 KB are cut); runs like an exec step (`bin/` first on PATH, in the config directory) |
 | (none of the above) | event-only: fires on emit |
 | `if: <expr>` | skip the wake unless true; checked before the probe |
-| `probe: <action>` | an action run on each wake: `exec` (+ `stdin` as text, `env`, `cwd`), `http` or `mcp`, plus `timeout` (default 60 s) |
+| `probe: <action>` | an action run on each wake: `exec` or `script` (+ `stdin` as text, `env`, `cwd`), `http` or `mcp`, plus `timeout` (default 60 s) |
 | `value: <expr>` | the trigger's value; `probe` and `wake` in scope |
 | `settle: 6m` | see Firing |
 | `missed: once` / `skip` | after sleep: wake once for missed times (default) or skip to the next |
@@ -89,7 +89,7 @@ Run statuses: `running`, `ok`, `failed`, `skipped`, `dropped`, `cancelled`, `tim
 |---|---|
 | `id` | key in `steps`; default the 1-based position (`"1"`, `"2"`, nested `"2.1"`); unique per rule |
 | `if: <expr>` | skip unless true; `steps` holds the results so far |
-| `exec`, `http`, `mcp`, `enable`, `disable` or `emit` | the action, exactly one (or `parallel`) |
+| `exec`, `script`, `http`, `mcp`, `enable`, `disable` or `emit` | the action, exactly one (or `parallel`) |
 | `parallel: [steps]` | run the children at once; wait for all |
 | `timeout` | per attempt; default 10 m |
 | `retry: 3` or `{attempts: 3, backoff: 2s}` | total attempts; the backoff (default 1 s) doubles after each failure |
@@ -98,18 +98,25 @@ Run statuses: `running`, `ok`, `failed`, `skipped`, `dropped`, `cancelled`, `tim
 - A run is `ok` unless a step failed with `on_error: stop` (`failed`).
 - A parallel group is ok when every child with `on_error: stop` is ok; then the group's own
   `on_error` applies. Child results appear in `steps` under their own ids.
-- Exec steps get env `FIREWHEN_RULE`, `FIREWHEN_RUN`, `FIREWHEN_STEP`, `FIREWHEN_EVENT_ID`, and,
-  unless `stdin` is set, the event as JSON on stdin.
+- Exec and script steps get env `FIREWHEN_RULE`, `FIREWHEN_RUN`, `FIREWHEN_STEP`,
+  `FIREWHEN_EVENT_ID`, and, unless `stdin` is set, the event as JSON on stdin.
 
 ## Actions
 
-All strings inside actions are templates, except `enable`/`disable`/`emit` trigger names.
+All strings inside actions are templates, except `enable`/`disable`/`emit` trigger names and
+`script` text.
 
 ```yaml
 exec: [prog, arg, "{{ event.value }}"]   # argv; never a shell; bin/ first on PATH
 stdin: "{{ json(event.data) }}"           # or {template: x.md}: the rule's own templates.x.md
 env: {KEY: "{{ event.trigger }}"}         # a PATH here replaces the bin/-first PATH
 cwd: ../work                              # default: the config directory; relative to it
+
+script: |                                 # run by its shebang; stdin, env, cwd as for exec
+  #!/usr/bin/env python3
+  import os
+  print(os.environ["LINE"])
+env: {LINE: "{{ event.data.line }}"}       # the script is literal: values come in through env
 
 http: {method: POST, url: "https://example.com/hook", headers: {Accept: application/json},
        json: {k: "{{ event.value }}"}, conditional: false}   # or body: "text" (not both)
@@ -127,6 +134,17 @@ data: {log: "{{ steps.backup.out }}"}     # optional, with emit: its wake data (
   `cwd` is set). On timeout, and when the run is cancelled (pause, `overlap: replace`, the
   rule's `timeout`, shutdown), the process group gets a terminate signal, then is killed after
   2 s.
+- script: the text is written to a private temporary file and run by its `#!` interpreter
+  (`#!/bin/sh`, `#!/usr/bin/env python3`, anything), with `config/bin` first on `PATH` and the
+  same `stdin`, `env`, `cwd`, timeout and process group as exec; the file is removed after the
+  run. The first line must be a shebang. It is not a template, so event data can't become code:
+  pass values through `env` (templates) and read them from the environment (`"$LINE"` in shell,
+  `os.environ["LINE"]` in Python), or read the event from stdin. A `{{ … }}` reading firewhen's
+  variables (`event`, `steps`, `state`, …) in a script is a warning at save; a script's own
+  `{{ }}` (`docker inspect -f '{{.Id}}'`, a Python dict) is not. For shell, there is no `-e`:
+  the result is the last command's exit code; add `set -e` to stop at the first failure. Runs
+  and dry runs show it as an exec with the script text. `exec` remains the way to run an
+  existing command or script by name or path (`exec: [my-script, arg]`).
 - http: `method` default `GET`; `json` sends a JSON body, `body` a text one (not both); `ok` is status < 400; `out` is the body,
   `json` the parsed body when it is JSON. `conditional` (default true for probes, false for
   steps): GET with the URL's last ETag; a 304 returns the remembered body with `status: 304`.

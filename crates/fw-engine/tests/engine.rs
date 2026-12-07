@@ -473,6 +473,7 @@ async fn rule_timeout_times_out_the_run() {
 async fn exec_steps_get_env_and_the_event_on_stdin() {
     let with_stdin = CompiledAction::Exec {
         argv: vec![Template::parse("ok").unwrap()],
+        script: None,
         stdin: Some(Template::parse("hello {{ event.data.who }}").unwrap()),
         env: vec![("MINE".into(), Template::parse("{{ event.trigger }}").unwrap())],
         cwd: None,
